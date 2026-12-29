@@ -1,14 +1,9 @@
 const express = require("express");
-const { DatabaseSync } = require("node:sqlite");
 const { randomUUID } = require("node:crypto");
+const { db, hashPassword } = require("./db");
 
 const app = express();
 app.use(express.json());
-
-const db = new DatabaseSync("exam.db");
-db.exec("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, what TEXT, time TEXT)");
-db.exec("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, ends INTEGER, score INTEGER)");
-db.exec("CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, answers TEXT)"); // naya
 
 const DURATION = 300;
 const questions = [
@@ -16,63 +11,91 @@ const questions = [
   { id: 2, text: "JS mein constant kaise banate hain?", options: ["var", "let", "const"], answer: "const" },
 ];
 
-const find = (id) => db.prepare("SELECT * FROM sessions WHERE id = ?").get(String(id || ""));
-const isLate = (s) => Date.now() > s.ends + 5000;
-const saved = (id) => {
-  const row = db.prepare("SELECT answers FROM drafts WHERE id = ?").get(id);
-  return row ? JSON.parse(row.answers) : {};
-};
+const getAttempt = (name) => db.prepare("SELECT * FROM attempts WHERE username = ?").get(name);
+const isLate = (a) => Date.now() > a.ends + 5000;
 
-app.get("/questions", (req, res) => {
+app.post("/api/login", (req, res) => {
+  const { username, password } = req.body || {};
+  const user = db.prepare("SELECT * FROM users WHERE username = ?").get(String(username));
+  if (!user || hashPassword(String(password), user.salt) !== user.hash) {
+    return res.status(401).json({ error: "Naam ya password galat hai" });
+  }
+  const token = randomUUID();
+  db.prepare("INSERT INTO tokens VALUES (?, ?, ?)")
+    .run(token, user.username, Date.now() + 8 * 60 * 60 * 1000);
+  res.json({ token, role: user.role });
+});
+
+// iske neeche har route ke liye login zaroori
+app.use("/api", (req, res, next) => {
+  const token = (req.headers.authorization || "").replace("Bearer ", "");
+  req.user = db.prepare(`SELECT users.username, users.role FROM tokens
+    JOIN users ON users.username = tokens.username
+    WHERE token = ? AND expires > ?`).get(token, Date.now());
+  if (!req.user) return res.status(401).json({ error: "Pehle login karo" });
+  next();
+});
+
+app.get("/api/questions", (req, res) => {
   res.json(questions.map(({ answer, ...rest }) => rest));
 });
 
-app.post("/submit/start", (req, res) => {
-  let s = find(req.body?.id);
-  if (!s) {
-    s = { id: randomUUID(), ends: Date.now() + DURATION * 1000, score: null };
-    db.prepare("INSERT INTO sessions (id, ends) VALUES (?, ?)").run(s.id, s.ends);
+app.post("/api/start", (req, res) => {
+  const name = req.user.username;
+  if (!getAttempt(name)) {
+    db.prepare("INSERT INTO attempts (username, ends, answers) VALUES (?, ?, '{}')")
+      .run(name, Date.now() + DURATION * 1000);
   }
+  const a = getAttempt(name);
   res.json({
-    id: s.id,
-    timeLeft: Math.max(0, Math.ceil((s.ends - Date.now()) / 1000)),
-    answers: saved(s.id),
-    result: s.score === null ? null : { score: s.score, total: questions.length },
+    timeLeft: Math.max(0, Math.ceil((a.ends - Date.now()) / 1000)),
+    answers: JSON.parse(a.answers),
+    result: a.score === null ? null : { score: a.score, total: questions.length },
   });
 });
 
-// jawab save karo
-app.post("/submit/save", (req, res) => {
-  const s = find(req.body?.id);
-  if (!s || s.score !== null || isLate(s)) return res.status(400).json({ saved: false });
-
-  db.prepare("INSERT OR REPLACE INTO drafts (id, answers) VALUES (?, ?)")
-    .run(s.id, JSON.stringify(req.body.answers || {}));
+app.post("/api/save", (req, res) => {
+  const a = getAttempt(req.user.username);
+  if (!a || a.score !== null || isLate(a)) return res.status(400).json({ saved: false });
+  db.prepare("UPDATE attempts SET answers = ? WHERE username = ?")
+    .run(JSON.stringify(req.body?.answers || {}), a.username);
   res.json({ saved: true });
 });
 
-app.post("/submit", (req, res) => {
-  const s = find(req.body?.id);
-  if (!s) return res.status(400).json({ error: "Exam shuru nahi hua" });
-
-  let score = s.score;
+app.post("/api/submit", (req, res) => {
+  const a = getAttempt(req.user.username);
+  if (!a) return res.status(400).json({ error: "Exam shuru nahi hua" });
+  let score = a.score;
   if (score === null) {
-    // der ho gayi to sirf time par save hue jawab gine jayenge
-    const answers = isLate(s) ? saved(s.id) : req.body.answers || {};
+    const answers = isLate(a) ? JSON.parse(a.answers) : req.body?.answers || {};
     score = questions.filter((q) => answers[q.id] === q.answer).length;
-    db.prepare("UPDATE sessions SET score = ? WHERE id = ?").run(score, s.id);
+    db.prepare("UPDATE attempts SET score = ? WHERE username = ?").run(score, a.username);
   }
   res.json({ score, total: questions.length });
 });
 
-app.post("/submit/event", (req, res) => {
-  db.prepare("INSERT INTO events (what, time) VALUES (?, ?)")
-    .run(String(req.body?.what || ""), new Date().toLocaleString());
+app.post("/api/event", (req, res) => {
+  db.prepare("INSERT INTO logs (username, what, time) VALUES (?, ?, ?)")
+    .run(req.user.username, String(req.body?.what || ""), new Date().toLocaleString());
   res.json({ saved: true });
 });
 
-app.get("/events", (req, res) => {
-  res.json(db.prepare("SELECT * FROM events").all());
+// sirf admin
+app.use("/api/admin", (req, res, next) => {
+  if (req.user.role !== "admin") return res.status(403).json({ error: "Sirf admin" });
+  next();
+});
+
+app.get("/api/admin/report", (req, res) => {
+  res.json({
+    results: db.prepare("SELECT username, score FROM attempts").all(),
+    events: db.prepare("SELECT * FROM logs").all(),
+  });
+});
+
+app.post("/api/admin/reset", (req, res) => {
+  db.prepare("DELETE FROM attempts WHERE username = ?").run(String(req.body?.username));
+  res.json({ done: true });
 });
 
 app.listen(5000, (error) => {
