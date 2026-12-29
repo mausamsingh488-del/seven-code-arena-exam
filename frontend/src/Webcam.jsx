@@ -1,37 +1,88 @@
 import { useEffect, useRef, useState } from "react";
+import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
+import { api } from "./api";
+
+const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+const MODEL =
+  "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite";
+
+const log = (what) => api("event", { what }).catch(() => {});
 
 export default function Webcam() {
   const videoRef = useRef(null);
   const [status, setStatus] = useState("Camera ki permission do...");
+  const [face, setFace] = useState("");
 
   useEffect(() => {
-    let stream;
+    let stream, detector, timer;
     let closed = false;
+    let last = "ok";
+    let current = "ok";
+    let count = 0;
+
+    function check() {
+      const video = videoRef.current;
+      if (!video || video.readyState < 2) return;
+
+      const total = detector.detectForVideo(video, performance.now()).detections.length;
+      const state = total === 0 ? "Chehra nahi dikha" : total > 1 ? "Ek se zyada chehre" : "ok";
+      setFace(state === "ok" ? "Chehra theek ✓" : state);
+
+      // 3 baar lagataar same ho tabhi record karo
+      count = state === current ? count + 1 : 1;
+      current = state;
+      if (count === 3 && state !== last) {
+        last = state;
+        log(state === "ok" ? "Chehra wapas theek" : state);
+      }
+    }
 
     async function start() {
       try {
         stream = await navigator.mediaDevices.getUserMedia({ video: true });
-        if (closed) return stream.getTracks().forEach((t) => t.stop());
-        videoRef.current.srcObject = stream;
-        setStatus("Camera ON");
-        stream.getVideoTracks()[0].onended = () => setStatus("Camera band ho gaya");
       } catch (error) {
         setStatus("Camera nahi chala: " + error.name);
+        log("Camera nahi chala");
+        return;
+      }
+      if (closed) return stream.getTracks().forEach((t) => t.stop());
+
+      videoRef.current.srcObject = stream;
+      setStatus("Camera ON");
+      stream.getVideoTracks()[0].onended = () => {
+        clearInterval(timer);
+        setFace("");
+        setStatus("Camera band ho gaya");
+        log("Camera band ho gaya");
+      };
+
+      try {
+        const files = await FilesetResolver.forVisionTasks(WASM);
+        detector = await FaceDetector.createFromOptions(files, {
+          baseOptions: { modelAssetPath: MODEL },
+          runningMode: "VIDEO",
+        });
+        if (closed) return detector.close();
+        timer = setInterval(check, 1000);
+      } catch {
+        setFace("Face detection load nahi hua");
       }
     }
     start();
 
-    // component hatne par camera band karo
     return () => {
       closed = true;
+      clearInterval(timer);
+      detector?.close();
       stream?.getTracks().forEach((t) => t.stop());
     };
   }, []);
 
   return (
     <div>
-      <video ref={videoRef} autoPlay playsInline muted width="240" />
+      <video ref={videoRef} autoPlay playsInline muted width="300" />
       <p>{status}</p>
+      <p>{face}</p>
     </div>
   );
 }
