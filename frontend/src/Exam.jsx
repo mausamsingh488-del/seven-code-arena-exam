@@ -2,14 +2,34 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import Webcam from "./Webcam";
 
+const log = (what) => api("event", { what }).catch(() => {});
+
 export default function Exam() {
   const [exam, setExam] = useState(null);
   const [answers, setAnswers] = useState({});
   const [result, setResult] = useState(null);
   const [timeLeft, setTimeLeft] = useState(null);
   const [message, setMessage] = useState("");
+  const [screen, setScreen] = useState(null); // screen share ki stream
+
+  async function shareScreen() {
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      const surface = stream.getVideoTracks()[0].getSettings().displaySurface;
+      if (surface && surface !== "monitor") {
+        stream.getTracks().forEach((t) => t.stop());
+        setMessage("Entire Screen chuno, tab ya window nahi");
+        return;
+      }
+      setScreen(stream);
+      setMessage("");
+    } catch (e) {
+      setMessage("Screen share nahi hui: " + e.name);
+    }
+  }
 
   async function start() {
+    document.documentElement.requestFullscreen?.().catch(() => {});
     try {
       const questions = await api("questions");
       const data = await api("start", {});
@@ -41,6 +61,7 @@ export default function Exam() {
     }
   }
 
+  // timer
   useEffect(() => {
     if (!exam || result || timeLeft === 0) return;
     const id = setTimeout(
@@ -54,20 +75,42 @@ export default function Exam() {
     if (exam && !result && timeLeft === 0) submit();
   }, [timeLeft]);
 
+  // tab aur fullscreen
   useEffect(() => {
     if (!exam || result) return;
-    const onChange = () =>
-      api("event", { what: document.hidden ? "Tab chhoda" : "Wapas aaya" }).catch(() => {});
-    document.addEventListener("visibilitychange", onChange);
-    return () => document.removeEventListener("visibilitychange", onChange);
+    const onTab = () => log(document.hidden ? "Tab chhoda" : "Wapas aaya");
+    const onFull = () => log(document.fullscreenElement ? "Fullscreen on" : "Fullscreen band");
+    document.addEventListener("visibilitychange", onTab);
+    document.addEventListener("fullscreenchange", onFull);
+    return () => {
+      document.removeEventListener("visibilitychange", onTab);
+      document.removeEventListener("fullscreenchange", onFull);
+    };
   }, [exam, result]);
+
+  // screen share band hua to
+  useEffect(() => {
+    if (!screen) return;
+    screen.getVideoTracks()[0].onended = () => {
+      setScreen(null);
+      if (exam && !result) log("Screen share band");
+    };
+  }, [screen, exam, result]);
+
+  // submit ke baad sharing aur fullscreen band
+  useEffect(() => {
+    if (!result) return;
+    screen?.getTracks().forEach((t) => t.stop());
+    if (document.fullscreenElement) document.exitFullscreen();
+  }, [result]);
 
   if (!exam) {
     return (
       <div>
         <h1>JavaScript Test</h1>
-        <p>Time 5 minute hai. Exam mein camera on rahega aur tab badalna record hoga.</p>
-        <button onClick={start}>Exam shuru karo</button>
+        <p>Exam mein camera aur screen share on rahenge. Tab badalna record hoga.</p>
+        <button onClick={shareScreen}>{screen ? "Screen shared ✓" : "Screen share karo"}</button>
+        <button onClick={start} disabled={!screen}>Exam shuru karo</button>
         <p>{message}</p>
       </div>
     );
@@ -78,6 +121,11 @@ export default function Exam() {
       <h1>JavaScript Test</h1>
       <h2>Time: {timeLeft} sec</h2>
       {!result && <Webcam />}
+      {!result && !screen && (
+        <p>
+          Screen share band hai. <button onClick={shareScreen}>Dobara share karo</button>
+        </p>
+      )}
       {exam.questions.map((q) => (
         <div key={q.id}>
           <p>{q.text}</p>
