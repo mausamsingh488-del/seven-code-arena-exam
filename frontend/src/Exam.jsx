@@ -10,7 +10,7 @@ export default function Exam() {
   const [result, setResult] = useState(null);
   const [timeLeft, setTimeLeft] = useState(null);
   const [message, setMessage] = useState("");
-  const [screen, setScreen] = useState(null); // screen share ki stream
+  const [screen, setScreen] = useState(null);
 
   async function shareScreen() {
     try {
@@ -121,6 +121,7 @@ export default function Exam() {
       <h1>JavaScript Test</h1>
       <h2>Time: {timeLeft} sec</h2>
       {!result && <Webcam />}
+      {!result && screen && <p>Screen share: ON ✓</p>}
       {!result && !screen && (
         <p>
           Screen share band hai. <button onClick={shareScreen}>Dobara share karo</button>

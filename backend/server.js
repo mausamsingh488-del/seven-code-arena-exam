@@ -6,10 +6,22 @@ const app = express();
 app.use(express.json());
 
 const DURATION = 300;
-const questions = [
-  { id: 1, text: "2 + 2 = ?", options: ["3", "4", "5"], answer: "4" },
-  { id: 2, text: "JS mein constant kaise banate hain?", options: ["var", "let", "const"], answer: "const" },
-];
+
+db.exec("CREATE TABLE IF NOT EXISTS questions (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, options TEXT, answer TEXT)");
+
+const addQuestion = (text, options, answer) =>
+  db.prepare("INSERT INTO questions (text, options, answer) VALUES (?, ?, ?)")
+    .run(text, JSON.stringify(options), answer);
+
+const getQuestions = () =>
+  db.prepare("SELECT * FROM questions").all()
+    .map((q) => ({ ...q, options: JSON.parse(q.options) }));
+
+// pehli baar ke liye do questions
+if (getQuestions().length === 0) {
+  addQuestion("2 + 2 = ?", ["3", "4", "5"], "4");
+  addQuestion("JS mein constant kaise banate hain?", ["var", "let", "const"], "const");
+}
 
 const getAttempt = (name) => db.prepare("SELECT * FROM attempts WHERE username = ?").get(name);
 const isLate = (a) => Date.now() > a.ends + 5000;
@@ -26,7 +38,6 @@ app.post("/api/login", (req, res) => {
   res.json({ token, role: user.role });
 });
 
-// iske neeche har route ke liye login zaroori
 app.use("/api", (req, res, next) => {
   const token = (req.headers.authorization || "").replace("Bearer ", "");
   req.user = db.prepare(`SELECT users.username, users.role FROM tokens
@@ -37,7 +48,7 @@ app.use("/api", (req, res, next) => {
 });
 
 app.get("/api/questions", (req, res) => {
-  res.json(questions.map(({ answer, ...rest }) => rest));
+  res.json(getQuestions().map(({ answer, ...rest }) => rest));
 });
 
 app.post("/api/start", (req, res) => {
@@ -50,7 +61,7 @@ app.post("/api/start", (req, res) => {
   res.json({
     timeLeft: Math.max(0, Math.ceil((a.ends - Date.now()) / 1000)),
     answers: JSON.parse(a.answers),
-    result: a.score === null ? null : { score: a.score, total: questions.length },
+    result: a.score === null ? null : { score: a.score, total: getQuestions().length },
   });
 });
 
@@ -65,6 +76,7 @@ app.post("/api/save", (req, res) => {
 app.post("/api/submit", (req, res) => {
   const a = getAttempt(req.user.username);
   if (!a) return res.status(400).json({ error: "Exam shuru nahi hua" });
+  const questions = getQuestions();
   let score = a.score;
   if (score === null) {
     const answers = isLate(a) ? JSON.parse(a.answers) : req.body?.answers || {};
@@ -80,7 +92,6 @@ app.post("/api/event", (req, res) => {
   res.json({ saved: true });
 });
 
-// sirf admin
 app.use("/api/admin", (req, res, next) => {
   if (req.user.role !== "admin") return res.status(403).json({ error: "Sirf admin" });
   next();
@@ -95,6 +106,26 @@ app.get("/api/admin/report", (req, res) => {
 
 app.post("/api/admin/reset", (req, res) => {
   db.prepare("DELETE FROM attempts WHERE username = ?").run(String(req.body?.username));
+  res.json({ done: true });
+});
+
+app.get("/api/admin/questions", (req, res) => res.json(getQuestions()));
+
+app.post("/api/admin/questions", (req, res) => {
+  const text = String(req.body?.text || "").trim();
+  const options = (Array.isArray(req.body?.options) ? req.body.options : [])
+    .map((o) => String(o).trim()).filter(Boolean);
+  const answer = String(req.body?.answer || "").trim();
+
+  if (!text || options.length < 2 || new Set(options).size !== options.length || !options.includes(answer)) {
+    return res.status(400).json({ error: "Question, 2 alag options aur sahi jawab zaroori hai" });
+  }
+  addQuestion(text, options, answer);
+  res.json({ done: true });
+});
+
+app.post("/api/admin/questions/delete", (req, res) => {
+  db.prepare("DELETE FROM questions WHERE id = ?").run(Number(req.body?.id));
   res.json({ done: true });
 });
 
