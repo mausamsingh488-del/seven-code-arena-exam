@@ -6,6 +6,9 @@ const app = express();
 app.use(express.json());
 
 const DURATION = 300;
+const MAX_TRIES = 5;
+const LOCK_TIME = 5 * 60 * 1000;
+const fails = new Map(); // galat login ki ginti
 
 db.exec("CREATE TABLE IF NOT EXISTS questions (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, options TEXT, answer TEXT)");
 
@@ -17,7 +20,6 @@ const getQuestions = () =>
   db.prepare("SELECT * FROM questions").all()
     .map((q) => ({ ...q, options: JSON.parse(q.options) }));
 
-// pehli baar ke liye do questions
 if (getQuestions().length === 0) {
   addQuestion("2 + 2 = ?", ["3", "4", "5"], "4");
   addQuestion("JS mein constant kaise banate hain?", ["var", "let", "const"], "const");
@@ -27,11 +29,25 @@ const getAttempt = (name) => db.prepare("SELECT * FROM attempts WHERE username =
 const isLate = (a) => Date.now() > a.ends + 5000;
 
 app.post("/api/login", (req, res) => {
-  const { username, password } = req.body || {};
-  const user = db.prepare("SELECT * FROM users WHERE username = ?").get(String(username));
-  if (!user || hashPassword(String(password), user.salt) !== user.hash) {
+  const username = String(req.body?.username || "");
+  const password = String(req.body?.password || "");
+
+  let record = fails.get(username);
+  if (record && Date.now() > record.until) {
+    fails.delete(username);
+    record = undefined;
+  }
+  if (record && record.count >= MAX_TRIES) {
+    return res.status(429).json({ error: "Bahut galat koshish. 5 minute baad aana" });
+  }
+
+  const user = db.prepare("SELECT * FROM users WHERE username = ?").get(username);
+  if (!user || hashPassword(password, user.salt) !== user.hash) {
+    fails.set(username, { count: (record?.count || 0) + 1, until: Date.now() + LOCK_TIME });
     return res.status(401).json({ error: "Naam ya password galat hai" });
   }
+
+  fails.delete(username);
   const token = randomUUID();
   db.prepare("INSERT INTO tokens VALUES (?, ?, ?)")
     .run(token, user.username, Date.now() + 8 * 60 * 60 * 1000);
@@ -133,3 +149,6 @@ app.listen(5000, (error) => {
   if (error) throw error;
   console.log("Server: http://localhost:5000");
 });
+
+// build kiya hua frontend isi server se dikhao
+app.use(express.static(require("node:path").join(__dirname, "../frontend/dist")));
