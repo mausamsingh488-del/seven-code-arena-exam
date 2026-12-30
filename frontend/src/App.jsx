@@ -2,12 +2,15 @@ import { useState } from "react";
 import { api } from "./api";
 import Exam from "./Exam";
 import Admin from "./Admin";
+import Students from "./Students";
 
 export default function App() {
   const [role, setRole] = useState(sessionStorage.getItem("role"));
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  const [checked, setChecked] = useState(false);
+  const [agreed, setAgreed] = useState(false);
 
   async function login() {
     try {
@@ -37,10 +40,36 @@ export default function App() {
     );
   }
 
+  let page = (
+    <>
+      <Admin />
+      <Students />
+    </>
+  );
+
+  if (role !== "admin") {
+    page = agreed ? (
+      <Exam />
+    ) : (
+      <div>
+        <h1>Exam se pehle padho</h1>
+        <p>Camera aur screen share on rahenge. Inki video record ya upload nahi hoti.</p>
+        <p>Chehre ki jaanch aapke browser mein hoti hai.</p>
+        <p>Aapke jawab, score aur activity server par save hote hain. Inhe admin dekh sakta hai.</p>
+        <label>
+          <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+          Maine padh liya hai aur main sehmat hoon
+        </label>
+        <br />
+        <button onClick={() => setAgreed(true)} disabled={!checked}>Aage badho</button>
+      </div>
+    );
+  }
+
   return (
     <div>
       <button onClick={logout}>Logout</button>
-      {role === "admin" ? <Admin /> : <Exam />}
+      {page}
     </div>
   );
 }
