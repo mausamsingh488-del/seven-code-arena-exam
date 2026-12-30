@@ -1,7 +1,8 @@
 const { DatabaseSync } = require("node:sqlite");
 const { scryptSync } = require("node:crypto");
 
-const db = new DatabaseSync("exam.db");
+// online DB_PATH se, laptop par exam.db
+const db = new DatabaseSync(process.env.DB_PATH || "exam.db");
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, salt TEXT, hash TEXT, role TEXT);
   CREATE TABLE IF NOT EXISTS tokens (token TEXT PRIMARY KEY, username TEXT, expires INTEGER);
