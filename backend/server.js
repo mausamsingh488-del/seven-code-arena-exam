@@ -152,3 +152,32 @@ app.listen(5000, (error) => {
 
 // build kiya hua frontend isi server se dikhao
 app.use(express.static(require("node:path").join(__dirname, "../frontend/dist")));
+// ---- admin se students ----
+app.get("/api/admin/users", (req, res) => {
+  res.json(db.prepare("SELECT username FROM users WHERE role = 'student'").all());
+});
+
+app.post("/api/admin/users", (req, res) => {
+  const username = String(req.body?.username || "").trim();
+  const password = String(req.body?.password || "");
+  if (!/^[a-z0-9_.-]{3,30}$/i.test(username) || password.length < 8) {
+    return res.status(400).json({ error: "Naam 3+ akshar (bina space), password 8+ akshar" });
+  }
+  if (db.prepare("SELECT 1 FROM users WHERE username = ?").get(username)) {
+    return res.status(400).json({ error: "Yeh naam pehle se hai" });
+  }
+  const salt = randomUUID();
+  db.prepare("INSERT INTO users VALUES (?, ?, ?, 'student')")
+    .run(username, salt, hashPassword(password, salt));
+  res.json({ done: true });
+});
+
+app.post("/api/admin/users/delete", (req, res) => {
+  const name = String(req.body?.username || "");
+  const user = db.prepare("SELECT role FROM users WHERE username = ?").get(name);
+  if (user?.role !== "student") return res.status(400).json({ error: "Student nahi mila" });
+  for (const table of ["tokens", "attempts", "users"]) {
+    db.prepare(`DELETE FROM ${table} WHERE username = ?`).run(name);
+  }
+  res.json({ done: true });
+});
