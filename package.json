@@ -1,0 +1,9 @@
+{
+  "name": "seven-code-arena-exam",
+  "private": true,
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "cd backend && npm ci && cd ../frontend && npm ci && npm run build",
+    "start": "cd backend && node server.js"
+  }
+}

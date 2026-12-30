@@ -1,9 +1,16 @@
 {
-  "name": "seven-code-arena-exam",
-  "private": true,
-  "engines": { "node": ">=24" },
+  "name": "backend",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
   "scripts": {
-    "build": "cd backend && npm ci && cd ../frontend && npm ci && npm run build",
-    "start": "cd backend && node server.js"
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "express": "^5.3.0"
   }
 }
