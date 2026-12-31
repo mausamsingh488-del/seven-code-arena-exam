@@ -1,18 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
-import { api } from "./api";
 
 const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 const MODEL =
   "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite";
 
-export default function Webcam({ examId }) {
+export default function Webcam({ onEvent, onPermission }) {
   const videoRef = useRef(null);
+  const onEventRef = useRef(onEvent);
+  const onPermissionRef = useRef(onPermission);
   const [status, setStatus] = useState("Camera ki permission do...");
   const [face, setFace] = useState("");
 
   useEffect(() => {
-    const log = (what) => api("event", { examId, what }).catch(() => {});
+    onEventRef.current = onEvent;
+    onPermissionRef.current = onPermission;
+  });
+
+  useEffect(() => {
     let stream, detector, timer;
     let closed = false;
     let last = "ok";
@@ -32,18 +37,21 @@ export default function Webcam({ examId }) {
       current = state;
       if (count === 3 && state !== last) {
         last = state;
-        log(state === "ok" ? "Chehra wapas theek" : state);
+        onEventRef.current?.(state === "ok" ? "Chehra wapas theek" : state);
       }
     }
 
     async function start() {
+      onPermissionRef.current?.(true);
       try {
         stream = await navigator.mediaDevices.getUserMedia({ video: true });
       } catch (error) {
+        onPermissionRef.current?.(false);
         setStatus("Camera nahi chala: " + error.name);
-        log("Camera nahi chala");
+        onEventRef.current?.("Camera nahi chala");
         return;
       }
+      onPermissionRef.current?.(false);
       if (closed) return stream.getTracks().forEach((t) => t.stop());
 
       videoRef.current.srcObject = stream;
@@ -52,7 +60,7 @@ export default function Webcam({ examId }) {
         clearInterval(timer);
         setFace("");
         setStatus("Camera band ho gaya");
-        log("Camera band ho gaya");
+        onEventRef.current?.("Camera band ho gaya");
       };
 
       try {
@@ -71,11 +79,12 @@ export default function Webcam({ examId }) {
 
     return () => {
       closed = true;
+      onPermissionRef.current?.(false);
       clearInterval(timer);
       detector?.close();
       stream?.getTracks().forEach((t) => t.stop());
     };
-  }, [examId]);
+  }, []);
 
   const camClass =
     status === "Camera ON" ? "badge success" : status.includes("permission") ? "badge warn" : "badge error";

@@ -8,6 +8,7 @@ app.use(express.json());
 
 const MAX_TRIES = 5;
 const LOCK_TIME = 5 * 60 * 1000;
+const VIOLATION_COOLDOWN_MS = 4000; // ek hi ghatna (tab + fullscreen) ko do baar na gino
 const fails = new Map(); // galat login ki ginti
 
 const NON_VIOLATIONS = new Set(["Wapas aaya", "Fullscreen on", "Chehra wapas theek"]);
@@ -36,6 +37,18 @@ if (getTotalQuestionsCount() === 0) {
 const getAttempt = (name, examId) =>
   db.prepare("SELECT * FROM attempts WHERE username = ? AND exam_id = ?").get(name, Number(examId));
 const isLate = (a) => Date.now() > a.ends + 5000;
+
+function gradeAttempt(examId, answersObj) {
+  const questions = getQuestions(examId);
+  const score = questions.filter((q) => answersObj[q.id] === q.answer).length;
+  return { score, total: questions.length };
+}
+
+function getAttemptStatus(attempt) {
+  if (!attempt) return "shuru nahi hua";
+  if (attempt.score === null) return "chal raha hai";
+  return attempt.auto_submitted ? "auto-submit" : "submit ho gaya";
+}
 
 app.post("/api/login", (req, res) => {
   const username = String(req.body?.username || "");
@@ -78,19 +91,16 @@ app.get("/api/exams", (req, res) => {
   const list = exams.map((ex) => {
     const questionCount = db.prepare("SELECT COUNT(*) as c FROM questions WHERE exam_id = ?").get(ex.id).c;
     const attempt = getAttempt(req.user.username, ex.id);
-    const status = !attempt
-      ? "shuru nahi hua"
-      : attempt.score === null
-        ? "chal raha hai"
-        : "submit ho gaya";
     return {
       id: ex.id,
       title: ex.title,
       duration_minutes: ex.duration_minutes,
+      violation_limit: ex.violation_limit,
       questionCount,
-      status,
+      status: getAttemptStatus(attempt),
       score: attempt ? attempt.score : null,
       total: questionCount,
+      autoSubmitted: Boolean(attempt?.auto_submitted),
       timeLeft: attempt ? Math.max(0, Math.ceil((attempt.ends - Date.now()) / 1000)) : null,
     };
   });
@@ -118,8 +128,10 @@ app.post("/api/start", (req, res) => {
   if (!a) {
     if (!exam.active) return res.status(403).json({ error: "Yeh exam band hai" });
     const ends = Date.now() + exam.duration_minutes * 60 * 1000;
-    db.prepare("INSERT INTO attempts (username, exam_id, ends, score, answers) VALUES (?, ?, ?, NULL, '{}')")
-      .run(name, examId, ends);
+    db.prepare(`
+      INSERT INTO attempts (username, exam_id, ends, score, answers, violation_count, auto_submitted, last_violation_at)
+      VALUES (?, ?, ?, NULL, '{}', 0, 0, 0)
+    `).run(name, examId, ends);
     a = getAttempt(name, examId);
   }
 
@@ -128,9 +140,11 @@ app.post("/api/start", (req, res) => {
     examId,
     title: exam.title,
     duration_minutes: exam.duration_minutes,
+    violationLimit: exam.violation_limit,
+    violationCount: a.violation_count || 0,
     timeLeft: Math.max(0, Math.ceil((a.ends - Date.now()) / 1000)),
     answers: JSON.parse(a.answers || "{}"),
-    result: a.score === null ? null : { score: a.score, total },
+    result: a.score === null ? null : { score: a.score, total, autoSubmitted: Boolean(a.auto_submitted) },
   });
 });
 
@@ -147,23 +161,65 @@ app.post("/api/submit", (req, res) => {
   const examId = Number(req.body?.examId || defaultExamId);
   const a = getAttempt(req.user.username, examId);
   if (!a) return res.status(400).json({ error: "Exam shuru nahi hua" });
-  const questions = getQuestions(examId);
+  const total = getQuestions(examId).length;
   let score = a.score;
   if (score === null) {
     const answers = isLate(a) ? JSON.parse(a.answers || "{}") : req.body?.answers || {};
-    score = questions.filter((q) => answers[q.id] === q.answer).length;
+    score = gradeAttempt(examId, answers).score;
     db.prepare("UPDATE attempts SET score = ? WHERE username = ? AND exam_id = ?")
       .run(score, a.username, examId);
   }
-  res.json({ score, total: questions.length });
+  res.json({ score, total, autoSubmitted: Boolean(a.auto_submitted) });
 });
 
 app.post("/api/event", (req, res) => {
   const examId = Number(req.body?.examId || defaultExamId);
-  if (!getExam(examId)) return res.status(400).json({ error: "Exam nahi mila" });
+  const exam = getExam(examId);
+  if (!exam) return res.status(400).json({ error: "Exam nahi mila" });
+
+  const what = String(req.body?.what || "").trim();
   db.prepare("INSERT INTO logs (username, exam_id, what, time) VALUES (?, ?, ?, ?)")
-    .run(req.user.username, examId, String(req.body?.what || ""), new Date().toLocaleString());
-  res.json({ saved: true });
+    .run(req.user.username, examId, what, new Date().toLocaleString());
+
+  const a = getAttempt(req.user.username, examId);
+  const limit = Number(exam.violation_limit || 0);
+  if (!a || a.score !== null) {
+    return res.json({ saved: true, counted: false, violations: a?.violation_count || 0, limit, autoSubmitted: Boolean(a?.auto_submitted) });
+  }
+
+  const now = Date.now();
+  const violation = isViolation(what);
+  const cooledDown = now - (a.last_violation_at || 0) >= VIOLATION_COOLDOWN_MS;
+  let count = a.violation_count || 0;
+  let counted = false;
+  let result = null;
+  let autoSubmitted = false;
+
+  if (violation && cooledDown && limit > 0) {
+    count += 1;
+    counted = true;
+    db.prepare("UPDATE attempts SET violation_count = ?, last_violation_at = ? WHERE username = ? AND exam_id = ?")
+      .run(count, now, a.username, examId);
+
+    if (count >= limit) {
+      const savedAnswers = JSON.parse(a.answers || "{}");
+      const graded = gradeAttempt(examId, savedAnswers);
+      db.prepare("UPDATE attempts SET score = ?, auto_submitted = 1 WHERE username = ? AND exam_id = ?")
+        .run(graded.score, a.username, examId);
+      autoSubmitted = true;
+      result = { score: graded.score, total: graded.total, autoSubmitted: true };
+    }
+  }
+
+  res.json({
+    saved: true,
+    counted,
+    violations: count,
+    limit,
+    remaining: limit > 0 ? Math.max(0, limit - count) : null,
+    autoSubmitted,
+    result,
+  });
 });
 
 // ---- admin middleware ----
@@ -186,11 +242,16 @@ app.post("/api/admin/exams", (req, res) => {
   const title = String(req.body?.title || "").trim();
   const duration = Number(req.body?.duration_minutes);
   const active = req.body?.active === undefined ? 1 : (req.body.active ? 1 : 0);
+  const violationLimit = req.body?.violation_limit === undefined ? 5 : Number(req.body.violation_limit);
+
   if (!title || !Number.isInteger(duration) || duration < 1 || duration > 300) {
     return res.status(400).json({ error: "Exam title aur duration (1-300 minute) sahi daalo" });
   }
-  const info = db.prepare("INSERT INTO exams (title, duration_minutes, active) VALUES (?, ?, ?)")
-    .run(title, duration, active);
+  if (!Number.isInteger(violationLimit) || violationLimit < 0 || violationLimit > 100) {
+    return res.status(400).json({ error: "Violation limit 0 se 100 ke beech poora number ho (0 = band)" });
+  }
+  const info = db.prepare("INSERT INTO exams (title, duration_minutes, active, violation_limit) VALUES (?, ?, ?, ?)")
+    .run(title, duration, active, violationLimit);
   res.json({ done: true, id: Number(info.lastInsertRowid) });
 });
 
@@ -202,12 +263,16 @@ app.post("/api/admin/exams/update", (req, res) => {
   const title = req.body?.title === undefined ? existing.title : String(req.body.title).trim();
   const duration = req.body?.duration_minutes === undefined ? existing.duration_minutes : Number(req.body.duration_minutes);
   const active = req.body?.active === undefined ? existing.active : (req.body.active ? 1 : 0);
+  const violationLimit = req.body?.violation_limit === undefined ? existing.violation_limit : Number(req.body.violation_limit);
 
   if (!title || !Number.isInteger(duration) || duration < 1 || duration > 300) {
     return res.status(400).json({ error: "Exam title aur duration (1-300 minute) sahi daalo" });
   }
-  db.prepare("UPDATE exams SET title = ?, duration_minutes = ?, active = ? WHERE id = ?")
-    .run(title, duration, active, id);
+  if (!Number.isInteger(violationLimit) || violationLimit < 0 || violationLimit > 100) {
+    return res.status(400).json({ error: "Violation limit 0 se 100 ke beech poora number ho (0 = band)" });
+  }
+  db.prepare("UPDATE exams SET title = ?, duration_minutes = ?, active = ?, violation_limit = ? WHERE id = ?")
+    .run(title, duration, active, violationLimit, id);
   res.json({ done: true });
 });
 
@@ -218,7 +283,7 @@ app.get("/api/admin/report", (req, res) => {
   if (!exam) return res.status(404).json({ error: "Exam nahi mila" });
 
   const users = db.prepare("SELECT username FROM users WHERE role = 'student'").all();
-  const attempts = db.prepare("SELECT username, score FROM attempts WHERE exam_id = ?").all(examId);
+  const attempts = db.prepare("SELECT username, score, violation_count, auto_submitted FROM attempts WHERE exam_id = ?").all(examId);
   const rawEvents = db.prepare("SELECT * FROM logs WHERE exam_id = ? ORDER BY id DESC").all(examId);
   const totalQuestions = getQuestions(examId).length;
 
@@ -241,17 +306,14 @@ app.get("/api/admin/report", (req, res) => {
     const attempt = attemptMap.get(username);
     const userLogs = eventsByUser.get(username) || [];
     const violations = userLogs.filter((e) => e.isViolation).length;
-    const status = !attempt
-      ? "shuru nahi hua"
-      : attempt.score === null
-        ? "chal raha hai"
-        : "submit ho gaya";
     return {
       username,
       score: attempt ? attempt.score : null,
       total: totalQuestions,
       violations,
-      status,
+      attemptViolations: attempt ? (attempt.violation_count || 0) : 0,
+      autoSubmitted: Boolean(attempt?.auto_submitted),
+      status: getAttemptStatus(attempt),
       logs: userLogs,
     };
   });
@@ -262,6 +324,7 @@ app.get("/api/admin/report", (req, res) => {
 app.post("/api/admin/reset", (req, res) => {
   const username = String(req.body?.username || "");
   const examId = Number(req.body?.examId || defaultExamId);
+  // Sirf attempt delete hota hai (ginti 0 ho jati hai); purane logs safe rehte hain
   db.prepare("DELETE FROM attempts WHERE username = ? AND exam_id = ?").run(username, examId);
   res.json({ done: true });
 });

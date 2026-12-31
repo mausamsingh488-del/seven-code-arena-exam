@@ -12,7 +12,7 @@ function csvCell(value) {
 }
 
 function downloadCsv(rows, examTitle) {
-  const header = ["Exam", "Naam", "Score", "Total", "Violations", "Status", "Logs"];
+  const header = ["Exam", "Naam", "Score", "Total", "Violations", "Attempt Violations", "Status", "Logs"];
   const lines = [
     header.map(csvCell).join(","),
     ...rows.map((s) => {
@@ -20,7 +20,7 @@ function downloadCsv(rows, examTitle) {
       const logText = (s.logs || [])
         .map((l) => `${l.time}: ${l.what}${l.isViolation ? " [violation]" : ""}`)
         .join(" | ");
-      return [examTitle, s.username, scoreText, s.total, s.violations, s.status, logText]
+      return [examTitle, s.username, scoreText, s.total, s.violations, s.attemptViolations ?? 0, s.status, logText]
         .map(csvCell)
         .join(",");
     }),
@@ -36,7 +36,13 @@ function downloadCsv(rows, examTitle) {
 }
 
 const statusClass = (status) =>
-  status === "submit ho gaya" ? "badge success" : status === "chal raha hai" ? "badge warn" : "badge";
+  status === "auto-submit"
+    ? "badge error"
+    : status === "submit ho gaya"
+      ? "badge success"
+      : status === "chal raha hai"
+        ? "badge warn"
+        : "badge";
 
 export default function Admin() {
   const [tab, setTab] = useState("report");
@@ -53,6 +59,7 @@ export default function Admin() {
   // exam form
   const [newTitle, setNewTitle] = useState("");
   const [newDuration, setNewDuration] = useState("10");
+  const [newLimit, setNewLimit] = useState("5");
   const [editing, setEditing] = useState(null);
 
   const [message, setMessage] = useState("");
@@ -104,9 +111,11 @@ export default function Admin() {
       const res = await api("admin/exams", {
         title: newTitle,
         duration_minutes: Number(newDuration),
+        violation_limit: Number(newLimit),
       });
       setNewTitle("");
       setNewDuration("10");
+      setNewLimit("5");
       setMsgType("success");
       setMessage("Naya exam ban gaya ✓");
       await load(res.id);
@@ -122,6 +131,7 @@ export default function Admin() {
         id: editing.id,
         title: editing.title,
         duration_minutes: Number(editing.duration_minutes),
+        violation_limit: Number(editing.violation_limit),
       });
       setEditing(null);
       setMsgType("success");
@@ -176,7 +186,7 @@ export default function Admin() {
     try {
       await api("admin/reset", { username, examId });
       setMsgType("success");
-      setMessage(username + " ka attempt reset ho gaya");
+      setMessage(username + " ka attempt reset ho gaya (ginti 0, purane logs safe hain)");
       await load(examId);
     } catch (e) {
       setMsgType("error");
@@ -200,7 +210,7 @@ export default function Admin() {
       <select value={examId || ""} onChange={(e) => pickExam(e.target.value)}>
         {exams.map((ex) => (
           <option key={ex.id} value={ex.id}>
-            {ex.title} ({ex.duration_minutes} min){ex.active ? "" : " [Band]"}
+            {ex.title} ({ex.duration_minutes} min, limit: {ex.violation_limit === 0 ? "band" : ex.violation_limit}){ex.active ? "" : " [Band]"}
           </option>
         ))}
       </select>
@@ -260,7 +270,7 @@ export default function Admin() {
           </div>
 
           <p className="subtle" style={{ marginTop: 8 }}>
-            Row par click karke logs dekho. &quot;Wapas aaya&quot;, &quot;Fullscreen on&quot;, aur &quot;Chehra wapas theek&quot; violation mein count nahi hote.
+            Row par click karke logs dekho. Limit: {currentExam?.violation_limit === 0 ? "Band" : currentExam?.violation_limit ?? 5}. Reset se attempt ginti 0 hoti hai, purane logs safe rehte hain.
           </p>
 
           {reportRows.length === 0 ? (
@@ -296,7 +306,7 @@ export default function Admin() {
                       </div>
                       <div className="report-cell">
                         <span className={s.violations > 0 ? "badge error" : "badge success"}>
-                          {s.violations} violation{s.violations === 1 ? "" : "s"}
+                          {s.violations} log{currentExam?.violation_limit > 0 && s.status !== "shuru nahi hua" ? ` • attempt: ${s.attemptViolations}/${currentExam.violation_limit}` : ""}
                         </span>
                       </div>
                       <div className="report-cell actions">
@@ -357,13 +367,27 @@ export default function Admin() {
                 type="number"
                 min="1"
                 max="300"
-                placeholder="Duration (min)"
+                placeholder="Min"
+                title="Duration (minutes)"
                 value={newDuration}
                 onChange={(e) => setNewDuration(e.target.value)}
-                style={{ flex: "0 0 140px" }}
+                style={{ flex: "0 0 110px" }}
+              />
+              <input
+                type="number"
+                min="0"
+                max="100"
+                placeholder="Limit"
+                title="Violation limit (0 = band)"
+                value={newLimit}
+                onChange={(e) => setNewLimit(e.target.value)}
+                style={{ flex: "0 0 110px" }}
               />
               <button onClick={createExam}>Exam banao</button>
             </div>
+            <p className="subtle" style={{ marginTop: 8 }}>
+              Duration minutes mein hai. Violation limit default 5 hai (0 matlab auto-submit band).
+            </p>
           </section>
 
           <section className="card">
@@ -383,9 +407,19 @@ export default function Admin() {
                           type="number"
                           min="1"
                           max="300"
+                          title="Duration (minutes)"
                           value={editing.duration_minutes}
                           onChange={(e) => setEditing({ ...editing, duration_minutes: e.target.value })}
-                          style={{ flex: "0 0 120px" }}
+                          style={{ flex: "0 0 100px" }}
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          title="Violation limit (0 = band)"
+                          value={editing.violation_limit}
+                          onChange={(e) => setEditing({ ...editing, violation_limit: e.target.value })}
+                          style={{ flex: "0 0 100px" }}
                         />
                         <button className="btn-success btn-sm" onClick={saveEdit}>Save</button>
                         <button className="btn-secondary btn-sm" onClick={() => setEditing(null)}>Cancel</button>
@@ -400,13 +434,19 @@ export default function Admin() {
                             </span>
                           </div>
                           <div className="list-item-sub">
-                            {ex.duration_minutes} min • {ex.questionCount} questions • {ex.attemptCount} attempts
+                            {ex.duration_minutes} min • {ex.questionCount} questions • {ex.attemptCount} attempts • Limit:{" "}
+                            {ex.violation_limit === 0 ? "Band" : ex.violation_limit}
                           </div>
                         </div>
                         <div className="btn-group">
                           <button
                             className="btn-secondary btn-sm"
-                            onClick={() => setEditing({ id: ex.id, title: ex.title, duration_minutes: String(ex.duration_minutes) })}
+                            onClick={() => setEditing({
+                              id: ex.id,
+                              title: ex.title,
+                              duration_minutes: String(ex.duration_minutes),
+                              violation_limit: String(ex.violation_limit),
+                            })}
                           >
                             Edit
                           </button>

@@ -12,7 +12,8 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
     duration_minutes INTEGER NOT NULL,
-    active INTEGER NOT NULL DEFAULT 1
+    active INTEGER NOT NULL DEFAULT 1,
+    violation_limit INTEGER NOT NULL DEFAULT 5
   );
 `);
 
@@ -29,11 +30,15 @@ function migrate() {
     }
     if (!defaultExam) {
       const info = db
-        .prepare("INSERT INTO exams (title, duration_minutes, active) VALUES ('JavaScript Test', 5, 1)")
+        .prepare("INSERT INTO exams (title, duration_minutes, active, violation_limit) VALUES ('JavaScript Test', 5, 1, 5)")
         .run();
       defaultExam = { id: Number(info.lastInsertRowid) };
     }
     const defaultExamId = Number(defaultExam.id);
+
+    if (!hasColumn("exams", "violation_limit")) {
+      db.exec("ALTER TABLE exams ADD COLUMN violation_limit INTEGER NOT NULL DEFAULT 5");
+    }
 
     if (!hasColumn("questions", "exam_id")) {
       db.exec("ALTER TABLE questions ADD COLUMN exam_id INTEGER");
@@ -53,6 +58,9 @@ function migrate() {
           ends INTEGER,
           score INTEGER,
           answers TEXT,
+          violation_count INTEGER NOT NULL DEFAULT 0,
+          auto_submitted INTEGER NOT NULL DEFAULT 0,
+          last_violation_at INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY (username, exam_id)
         );
       `);
@@ -61,6 +69,16 @@ function migrate() {
         SELECT username, ?, ends, score, answers FROM attempts
       `).run(defaultExamId);
       db.exec("DROP TABLE attempts; ALTER TABLE attempts_new RENAME TO attempts;");
+    } else {
+      if (!hasColumn("attempts", "violation_count")) {
+        db.exec("ALTER TABLE attempts ADD COLUMN violation_count INTEGER NOT NULL DEFAULT 0");
+      }
+      if (!hasColumn("attempts", "auto_submitted")) {
+        db.exec("ALTER TABLE attempts ADD COLUMN auto_submitted INTEGER NOT NULL DEFAULT 0");
+      }
+      if (!hasColumn("attempts", "last_violation_at")) {
+        db.exec("ALTER TABLE attempts ADD COLUMN last_violation_at INTEGER NOT NULL DEFAULT 0");
+      }
     }
 
     db.exec("COMMIT");

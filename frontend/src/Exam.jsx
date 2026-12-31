@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import Webcam from "./Webcam";
 
@@ -10,7 +10,13 @@ const formatTime = (sec) => {
 };
 
 const statusClass = (status) =>
-  status === "submit ho gaya" ? "badge success" : status === "chal raha hai" ? "badge warn" : "badge";
+  status === "auto-submit"
+    ? "badge error"
+    : status === "submit ho gaya"
+      ? "badge success"
+      : status === "chal raha hai"
+        ? "badge warn"
+        : "badge";
 
 export default function Exam() {
   const [exams, setExams] = useState([]);
@@ -20,14 +26,47 @@ export default function Exam() {
   const [result, setResult] = useState(null);
   const [timeLeft, setTimeLeft] = useState(null);
   const [message, setMessage] = useState("");
+  const [warning, setWarning] = useState("");
+  const [violationInfo, setViolationInfo] = useState({ count: 0, limit: 0 });
   const [screen, setScreen] = useState(null);
   const [current, setCurrent] = useState(0); // kaunsa question khula hai
   const [marked, setMarked] = useState({}); // review wale
 
-  const log = (what) => {
-    if (!selected) return;
-    api("event", { examId: selected.id, what }).catch(() => {});
-  };
+  // permission popup / screen share picker / fullscreen transition ke dauran galat violation mat banao
+  const ignoreEventsUntilRef = useRef(0);
+  const popupOpenRef = useRef(false);
+  const resultRef = useRef(null);
+
+  useEffect(() => {
+    resultRef.current = result;
+  }, [result]);
+
+  const shouldIgnoreEvent = () => popupOpenRef.current || Date.now() < ignoreEventsUntilRef.current;
+
+  function setPopupBusy(open) {
+    popupOpenRef.current = open;
+    if (!open) ignoreEventsUntilRef.current = Date.now() + 2000;
+  }
+
+  async function reportEvent(what) {
+    if (!selected || resultRef.current) return;
+    try {
+      const data = await api("event", { examId: selected.id, what });
+      if (data.limit > 0) {
+        setViolationInfo({ count: data.violations, limit: data.limit });
+      }
+      if (data.autoSubmitted && data.result) {
+        setWarning("");
+        setResult(data.result);
+      } else if (data.counted && data.limit > 0) {
+        setWarning(
+          `Warning: ${what} (${data.violations}/${data.limit}). Bachi hui chances: ${data.remaining}`
+        );
+      }
+    } catch {
+      // network error par exam mat todo
+    }
+  }
 
   async function loadExams() {
     try {
@@ -51,19 +90,23 @@ export default function Exam() {
     setCurrent(0);
     setMarked({});
     setMessage("");
+    setWarning("");
+    setViolationInfo({ count: 0, limit: 0 });
     loadExams();
   }
 
   function chooseExam(ex) {
     setSelected(ex);
     setMessage("");
-    if (ex.status === "submit ho gaya") {
+    setWarning("");
+    if (ex.status === "submit ho gaya" || ex.status === "auto-submit") {
       setExam({ title: ex.title, questions: [], endsAt: Date.now() });
-      setResult({ score: ex.score, total: ex.total });
+      setResult({ score: ex.score, total: ex.total, autoSubmitted: ex.autoSubmitted });
     }
   }
 
   async function shareScreen() {
+    setPopupBusy(true);
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 5 } });
       const surface = stream.getVideoTracks()[0].getSettings().displaySurface;
@@ -76,10 +119,13 @@ export default function Exam() {
       setMessage("");
     } catch (e) {
       setMessage("Screen share nahi hui: " + e.name);
+    } finally {
+      setPopupBusy(false);
     }
   }
 
   async function start() {
+    ignoreEventsUntilRef.current = Date.now() + 2500;
     document.documentElement.requestFullscreen?.().catch(() => {});
     try {
       const questions = await api("questions?examId=" + selected.id);
@@ -88,6 +134,8 @@ export default function Exam() {
       setAnswers(data.answers);
       setResult(data.result);
       setTimeLeft(data.timeLeft);
+      setViolationInfo({ count: data.violationCount || 0, limit: data.violationLimit || 0 });
+      setWarning("");
       setCurrent(0);
       setMarked({});
       setMessage("");
@@ -135,8 +183,14 @@ export default function Exam() {
 
   useEffect(() => {
     if (!exam || result) return;
-    const onTab = () => log(document.hidden ? "Tab chhoda" : "Wapas aaya");
-    const onFull = () => log(document.fullscreenElement ? "Fullscreen on" : "Fullscreen band");
+    const onTab = () => {
+      if (document.hidden && shouldIgnoreEvent()) return;
+      reportEvent(document.hidden ? "Tab chhoda" : "Wapas aaya");
+    };
+    const onFull = () => {
+      if (!document.fullscreenElement && shouldIgnoreEvent()) return;
+      reportEvent(document.fullscreenElement ? "Fullscreen on" : "Fullscreen band");
+    };
     document.addEventListener("visibilitychange", onTab);
     document.addEventListener("fullscreenchange", onFull);
     return () => {
@@ -149,12 +203,15 @@ export default function Exam() {
     if (!screen) return;
     screen.getVideoTracks()[0].onended = () => {
       setScreen(null);
-      if (exam && !result) log("Screen share band");
+      if (exam && !resultRef.current && !shouldIgnoreEvent()) {
+        reportEvent("Screen share band");
+      }
     };
   }, [screen, exam, result, selected]);
 
   useEffect(() => {
     if (!result) return;
+    ignoreEventsUntilRef.current = Date.now() + 2000;
     screen?.getTracks().forEach((t) => t.stop());
     if (document.fullscreenElement) document.exitFullscreen();
   }, [result]);
@@ -173,30 +230,34 @@ export default function Exam() {
           <p className="empty-text" style={{ marginTop: 12 }}>Abhi koi exam chalu nahi hai</p>
         ) : (
           <div className="list-stack">
-            {exams.map((ex) => (
-              <div className="list-item" key={ex.id}>
-                <div className="list-item-main">
-                  <div className="list-item-title">{ex.title}</div>
-                  <div className="list-item-sub">
-                    {ex.duration_minutes} min • {ex.questionCount} questions
-                    {ex.score !== null && ` • Score: ${ex.score}/${ex.total}`}
+            {exams.map((ex) => {
+              const finished = ex.status === "submit ho gaya" || ex.status === "auto-submit";
+              return (
+                <div className="list-item" key={ex.id}>
+                  <div className="list-item-main">
+                    <div className="list-item-title">{ex.title}</div>
+                    <div className="list-item-sub">
+                      {ex.duration_minutes} min • {ex.questionCount} questions
+                      {ex.violation_limit > 0 ? ` • Max ${ex.violation_limit} violations` : " • Limit band"}
+                      {ex.score !== null && ` • Score: ${ex.score}/${ex.total}`}
+                    </div>
+                    <div style={{ marginTop: 6 }}>
+                      <span className={statusClass(ex.status)}>{ex.status}</span>
+                    </div>
                   </div>
-                  <div style={{ marginTop: 6 }}>
-                    <span className={statusClass(ex.status)}>{ex.status}</span>
-                  </div>
+                  <button
+                    className={finished ? "btn-secondary btn-sm" : "btn-sm"}
+                    onClick={() => chooseExam(ex)}
+                  >
+                    {finished
+                      ? "Result dekho"
+                      : ex.status === "chal raha hai"
+                        ? "Jaari rakho"
+                        : "Shuru karo"}
+                  </button>
                 </div>
-                <button
-                  className={ex.status === "submit ho gaya" ? "btn-secondary btn-sm" : "btn-sm"}
-                  onClick={() => chooseExam(ex)}
-                >
-                  {ex.status === "submit ho gaya"
-                    ? "Result dekho"
-                    : ex.status === "chal raha hai"
-                      ? "Jaari rakho"
-                      : "Shuru karo"}
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>
@@ -208,8 +269,12 @@ export default function Exam() {
       <div className="card narrow-card">
         <h1>{selected.title}</h1>
         <p>
-          Duration: {selected.duration_minutes} min • Questions: {selected.questionCount}. Exam mein camera aur screen share on rahenge. Tab badalna record hoga.
+          Duration: {selected.duration_minutes} min • Questions: {selected.questionCount}.{" "}
+          {selected.violation_limit > 0
+            ? `Violation limit: ${selected.violation_limit} (limit cross hone par auto-submit).`
+            : "Violation limit band hai."}
         </p>
+        <p>Exam mein camera aur screen share on rahenge. Tab badalna record hoga.</p>
         <div className="btn-group" style={{ marginTop: 16 }}>
           <button className={screen ? "btn-success" : "btn-secondary"} onClick={shareScreen}>
             {screen ? "Screen shared ✓" : "Screen share karo"}
@@ -225,8 +290,18 @@ export default function Exam() {
   if (result) {
     return (
       <div className="card narrow-card text-center">
-        <h1>{exam.title} — Submit ho gaya</h1>
-        <p>Aapke jawab save ho gaye hain.</p>
+        <h1>
+          {result.autoSubmitted
+            ? `${exam.title} — Auto-submit ho gaya`
+            : `${exam.title} — Submit ho gaya`}
+        </h1>
+        {result.autoSubmitted ? (
+          <p className="msg warn">
+            Violation limit cross hone par server ne aapke last saved answers se exam auto-submit kar diya.
+          </p>
+        ) : (
+          <p>Aapke jawab save ho gaye hain.</p>
+        )}
         <div className="score-box">
           <div className="subtle">Aapka Score</div>
           <div className="score-value">{result.score} / {result.total}</div>
@@ -261,6 +336,11 @@ export default function Exam() {
       <div className="exam-topbar">
         <h1 className="exam-title">{exam.title}</h1>
         <div className="exam-status-row">
+          {violationInfo.limit > 0 && (
+            <span className={violationInfo.count > 0 ? "badge error" : "badge"}>
+              Violations: {violationInfo.count}/{violationInfo.limit}
+            </span>
+          )}
           {screen ? (
             <span className="badge success">Screen ON ✓</span>
           ) : (
@@ -271,6 +351,8 @@ export default function Exam() {
           </div>
         </div>
       </div>
+
+      {warning && <p className="msg warn" style={{ marginBottom: 14 }}>{warning}</p>}
 
       <div className="exam-layout">
         <section className="card">
@@ -318,7 +400,7 @@ export default function Exam() {
 
         <aside className="exam-side">
           <div className="card">
-            <Webcam examId={selected.id} />
+            <Webcam onEvent={reportEvent} onPermission={setPopupBusy} />
           </div>
 
           <div className="card">
