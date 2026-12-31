@@ -113,11 +113,53 @@ app.use("/api/admin", (req, res, next) => {
   next();
 });
 
+const NON_VIOLATIONS = new Set(["Wapas aaya", "Fullscreen on", "Chehra wapas theek"]);
+const isViolation = (what) => {
+  const clean = String(what || "").trim();
+  return clean.length > 0 && !NON_VIOLATIONS.has(clean);
+};
+
 app.get("/api/admin/report", (req, res) => {
-  res.json({
-    results: db.prepare("SELECT username, score FROM attempts").all(),
-    events: db.prepare("SELECT * FROM logs").all(),
+  const users = db.prepare("SELECT username FROM users WHERE role = 'student'").all();
+  const attempts = db.prepare("SELECT username, score FROM attempts").all();
+  const rawEvents = db.prepare("SELECT * FROM logs ORDER BY id DESC").all();
+  const totalQuestions = getQuestions().length;
+
+  const attemptMap = new Map(attempts.map((a) => [a.username, a]));
+  const eventsByUser = new Map();
+  const events = rawEvents.map((e) => {
+    const item = { ...e, isViolation: isViolation(e.what) };
+    if (!eventsByUser.has(e.username)) eventsByUser.set(e.username, []);
+    eventsByUser.get(e.username).push(item);
+    return item;
   });
+
+  const names = new Set([
+    ...users.map((u) => u.username),
+    ...attempts.map((a) => a.username),
+    ...rawEvents.map((e) => e.username),
+  ]);
+
+  const students = [...names].map((username) => {
+    const attempt = attemptMap.get(username);
+    const userLogs = eventsByUser.get(username) || [];
+    const violations = userLogs.filter((e) => e.isViolation).length;
+    const status = !attempt
+      ? "shuru nahi hua"
+      : attempt.score === null
+        ? "chal raha hai"
+        : "submit ho gaya";
+    return {
+      username,
+      score: attempt ? attempt.score : null,
+      total: totalQuestions,
+      violations,
+      status,
+      logs: userLogs,
+    };
+  });
+
+  res.json({ results: attempts, events, students, totalQuestions });
 });
 
 app.post("/api/admin/reset", (req, res) => {

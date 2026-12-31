@@ -654,11 +654,149 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   font-size: 0.9rem;
 }
 
+/* Admin Report */
+select {
+  padding: 11px 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 0.95rem;
+  outline: none;
+  cursor: pointer;
+}
+
+select:focus {
+  border-color: var(--accent);
+}
+
+.report-toolbar {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.report-toolbar input {
+  flex: 1 1 220px;
+}
+
+.report-toolbar select {
+  flex: 0 0 auto;
+}
+
+.report-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.report-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.4fr) auto auto auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.report-row:hover {
+  background: var(--card-2);
+}
+
+.report-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  word-break: break-word;
+  font-size: 0.92rem;
+}
+
+.report-cell.actions {
+  justify-content: flex-end;
+}
+
+.report-arrow {
+  color: var(--muted);
+  font-size: 0.72rem;
+  width: 14px;
+  flex: 0 0 14px;
+}
+
+.report-logs {
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--card-2);
+}
+
+.report-logs h3 {
+  margin-bottom: 8px;
+  font-size: 0.92rem;
+  color: var(--muted);
+}
+
+.log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.log-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg);
+}
+
+.log-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.log-what {
+  color: var(--text);
+  font-size: 0.9rem;
+  word-break: break-word;
+}
+
+.log-time {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
 /* Mobile */
 @media (max-width: 767px) {
   #root { padding: 12px; }
 
   .card { padding: 16px; }
+
+  .report-row {
+    grid-template-columns: 1fr auto;
+    gap: 8px 10px;
+  }
+
+  .report-cell.name {
+    grid-column: 1 / 2;
+  }
+
+  .report-cell.actions {
+    grid-column: 2 / 3;
+    grid-row: 1 / 2;
+  }
+
+  .report-toolbar select {
+    width: 100%;
+  }
 
   .exam-layout {
     grid-template-columns: 1fr;
