@@ -676,6 +676,18 @@ select:focus {
   flex-wrap: wrap;
 }
 
+.exam-picker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.exam-picker select {
+  flex: 1 1 220px;
+}
+
 .report-toolbar input {
   flex: 1 1 220px;
 }

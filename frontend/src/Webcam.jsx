@@ -6,14 +6,13 @@ const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
 const MODEL =
   "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite";
 
-const log = (what) => api("event", { what }).catch(() => {});
-
-export default function Webcam() {
+export default function Webcam({ examId }) {
   const videoRef = useRef(null);
   const [status, setStatus] = useState("Camera ki permission do...");
   const [face, setFace] = useState("");
 
   useEffect(() => {
+    const log = (what) => api("event", { examId, what }).catch(() => {});
     let stream, detector, timer;
     let closed = false;
     let last = "ok";
@@ -76,7 +75,7 @@ export default function Webcam() {
       detector?.close();
       stream?.getTracks().forEach((t) => t.stop());
     };
-  }, []);
+  }, [examId]);
 
   const camClass =
     status === "Camera ON" ? "badge success" : status.includes("permission") ? "badge warn" : "badge error";

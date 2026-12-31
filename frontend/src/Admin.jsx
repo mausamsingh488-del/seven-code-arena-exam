@@ -11,8 +11,8 @@ function csvCell(value) {
   return s;
 }
 
-function downloadCsv(rows) {
-  const header = ["Naam", "Score", "Total", "Violations", "Status", "Logs"];
+function downloadCsv(rows, examTitle) {
+  const header = ["Exam", "Naam", "Score", "Total", "Violations", "Status", "Logs"];
   const lines = [
     header.map(csvCell).join(","),
     ...rows.map((s) => {
@@ -20,7 +20,7 @@ function downloadCsv(rows) {
       const logText = (s.logs || [])
         .map((l) => `${l.time}: ${l.what}${l.isViolation ? " [violation]" : ""}`)
         .join(" | ");
-      return [s.username, scoreText, s.total, s.violations, s.status, logText]
+      return [examTitle, s.username, scoreText, s.total, s.violations, s.status, logText]
         .map(csvCell)
         .join(",");
     }),
@@ -29,7 +29,8 @@ function downloadCsv(rows) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = "exam-report.csv";
+  const safeName = String(examTitle || "exam").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  a.download = `${safeName}-report.csv`;
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -39,41 +40,120 @@ const statusClass = (status) =>
 
 export default function Admin() {
   const [tab, setTab] = useState("report");
-  const [report, setReport] = useState({ results: [], events: [], students: [], totalQuestions: 0 });
+  const [exams, setExams] = useState([]);
+  const [examId, setExamId] = useState(null);
+  const [report, setReport] = useState({ exam: null, results: [], events: [], students: [], totalQuestions: 0 });
   const [questions, setQuestions] = useState([]);
+
+  // question form
   const [text, setText] = useState("");
   const [options, setOptions] = useState(empty);
   const [correct, setCorrect] = useState(0);
+
+  // exam form
+  const [newTitle, setNewTitle] = useState("");
+  const [newDuration, setNewDuration] = useState("10");
+  const [editing, setEditing] = useState(null);
+
   const [message, setMessage] = useState("");
   const [msgType, setMsgType] = useState("success");
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState("violations-desc");
   const [expanded, setExpanded] = useState(null);
 
-  async function load() {
+  async function loadExamData(id) {
+    const [rep, qs] = await Promise.all([
+      api("admin/report?examId=" + id),
+      api("admin/questions?examId=" + id),
+    ]);
+    setReport(rep);
+    setQuestions(qs);
+  }
+
+  async function load(preferredId) {
     try {
-      const [rep, qs] = await Promise.all([
-        api("admin/report"),
-        api("admin/questions"),
-      ]);
-      setReport(rep);
-      setQuestions(qs);
+      const list = await api("admin/exams");
+      setExams(list);
+      const targetId = preferredId || examId || list[0]?.id;
+      if (targetId) {
+        setExamId(targetId);
+        await loadExamData(targetId);
+      }
     } catch (e) {
       setMsgType("error");
       setMessage(e.message);
     }
   }
+
   useEffect(() => { load(); }, []);
+
+  async function pickExam(id) {
+    const nextId = Number(id);
+    setExamId(nextId);
+    setExpanded(null);
+    try {
+      await loadExamData(nextId);
+    } catch (e) {
+      setMsgType("error");
+      setMessage(e.message);
+    }
+  }
+
+  async function createExam() {
+    try {
+      const res = await api("admin/exams", {
+        title: newTitle,
+        duration_minutes: Number(newDuration),
+      });
+      setNewTitle("");
+      setNewDuration("10");
+      setMsgType("success");
+      setMessage("Naya exam ban gaya ✓");
+      await load(res.id);
+    } catch (e) {
+      setMsgType("error");
+      setMessage(e.message);
+    }
+  }
+
+  async function saveEdit() {
+    try {
+      await api("admin/exams/update", {
+        id: editing.id,
+        title: editing.title,
+        duration_minutes: Number(editing.duration_minutes),
+      });
+      setEditing(null);
+      setMsgType("success");
+      setMessage("Exam update ho gaya ✓");
+      await load(examId);
+    } catch (e) {
+      setMsgType("error");
+      setMessage(e.message);
+    }
+  }
+
+  async function toggleExam(ex) {
+    try {
+      await api("admin/exams/update", { id: ex.id, active: !ex.active });
+      setMsgType("success");
+      setMessage(ex.title + (ex.active ? " band ho gaya" : " chalu ho gaya ✓"));
+      await load(examId);
+    } catch (e) {
+      setMsgType("error");
+      setMessage(e.message);
+    }
+  }
 
   async function add() {
     try {
-      await api("admin/questions", { text, options, answer: options[correct] });
+      await api("admin/questions", { examId, text, options, answer: options[correct] });
       setText("");
       setOptions(empty);
       setCorrect(0);
       setMsgType("success");
       setMessage("Question jud gaya ✓");
-      load();
+      await load(examId);
     } catch (e) {
       setMsgType("error");
       setMessage(e.message);
@@ -85,7 +165,7 @@ export default function Admin() {
       await api("admin/questions/delete", { id });
       setMsgType("success");
       setMessage("Question delete ho gaya");
-      load();
+      await load(examId);
     } catch (e) {
       setMsgType("error");
       setMessage(e.message);
@@ -94,16 +174,17 @@ export default function Admin() {
 
   async function reset(username) {
     try {
-      await api("admin/reset", { username });
+      await api("admin/reset", { username, examId });
       setMsgType("success");
       setMessage(username + " ka attempt reset ho gaya");
-      load();
+      await load(examId);
     } catch (e) {
       setMsgType("error");
       setMessage(e.message);
     }
   }
 
+  const currentExam = exams.find((e) => e.id === examId) || report.exam;
   const query = search.trim().toLowerCase();
   const reportRows = (report.students || [])
     .filter((s) => !query || s.username.toLowerCase().includes(query))
@@ -113,16 +194,32 @@ export default function Admin() {
       return a.username.localeCompare(b.username);
     });
 
+  const examPicker = exams.length > 0 && (
+    <div className="exam-picker">
+      <span className="subtle">Exam chuno:</span>
+      <select value={examId || ""} onChange={(e) => pickExam(e.target.value)}>
+        {exams.map((ex) => (
+          <option key={ex.id} value={ex.id}>
+            {ex.title} ({ex.duration_minutes} min){ex.active ? "" : " [Band]"}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+
   return (
     <div>
       <div className="section-head">
         <h1>Admin Dashboard</h1>
-        <button className="btn-secondary btn-sm" onClick={load}>Refresh</button>
+        <button className="btn-secondary btn-sm" onClick={() => load(examId)}>Refresh</button>
       </div>
 
       <div className="tabs">
         <button className={"tab-btn" + (tab === "report" ? " active" : "")} onClick={() => setTab("report")}>
           Report
+        </button>
+        <button className={"tab-btn" + (tab === "exams" ? " active" : "")} onClick={() => setTab("exams")}>
+          Exams ({exams.length})
         </button>
         <button className={"tab-btn" + (tab === "questions" ? " active" : "")} onClick={() => setTab("questions")}>
           Questions ({questions.length})
@@ -138,10 +235,16 @@ export default function Admin() {
         <section className="card">
           <div className="section-head">
             <h2>Student Report ({reportRows.length})</h2>
-            <button className="btn-success btn-sm" onClick={() => downloadCsv(reportRows)} disabled={reportRows.length === 0}>
+            <button
+              className="btn-success btn-sm"
+              onClick={() => downloadCsv(reportRows, currentExam?.title || "exam")}
+              disabled={reportRows.length === 0}
+            >
               CSV Download
             </button>
           </div>
+
+          {examPicker}
 
           <div className="report-toolbar">
             <input
@@ -240,10 +343,97 @@ export default function Admin() {
         </section>
       )}
 
+      {tab === "exams" && (
+        <>
+          <section className="card">
+            <h2>Naya exam banao</h2>
+            <div className="form-row">
+              <input
+                placeholder="Exam ka naam (e.g. HTML Test)"
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+              />
+              <input
+                type="number"
+                min="1"
+                max="300"
+                placeholder="Duration (min)"
+                value={newDuration}
+                onChange={(e) => setNewDuration(e.target.value)}
+                style={{ flex: "0 0 140px" }}
+              />
+              <button onClick={createExam}>Exam banao</button>
+            </div>
+          </section>
+
+          <section className="card">
+            <h2>Saare Exams ({exams.length})</h2>
+            <div className="list-stack">
+              {exams.map((ex) => {
+                const isEditing = editing?.id === ex.id;
+                return (
+                  <div className="list-item" key={ex.id}>
+                    {isEditing ? (
+                      <div className="form-row" style={{ width: "100%" }}>
+                        <input
+                          value={editing.title}
+                          onChange={(e) => setEditing({ ...editing, title: e.target.value })}
+                        />
+                        <input
+                          type="number"
+                          min="1"
+                          max="300"
+                          value={editing.duration_minutes}
+                          onChange={(e) => setEditing({ ...editing, duration_minutes: e.target.value })}
+                          style={{ flex: "0 0 120px" }}
+                        />
+                        <button className="btn-success btn-sm" onClick={saveEdit}>Save</button>
+                        <button className="btn-secondary btn-sm" onClick={() => setEditing(null)}>Cancel</button>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="list-item-main">
+                          <div className="list-item-title">
+                            {ex.title}{" "}
+                            <span className={ex.active ? "badge success" : "badge error"} style={{ marginLeft: 6 }}>
+                              {ex.active ? "Chalu" : "Band"}
+                            </span>
+                          </div>
+                          <div className="list-item-sub">
+                            {ex.duration_minutes} min • {ex.questionCount} questions • {ex.attemptCount} attempts
+                          </div>
+                        </div>
+                        <div className="btn-group">
+                          <button
+                            className="btn-secondary btn-sm"
+                            onClick={() => setEditing({ id: ex.id, title: ex.title, duration_minutes: String(ex.duration_minutes) })}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            className={ex.active ? "btn-danger btn-sm" : "btn-success btn-sm"}
+                            onClick={() => toggleExam(ex)}
+                          >
+                            {ex.active ? "Band karo" : "Chalu karo"}
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </>
+      )}
+
       {tab === "questions" && (
         <>
           <section className="card">
-            <h2>Naya question</h2>
+            <div className="section-head">
+              <h2>Naya question</h2>
+            </div>
+            {examPicker}
             <div className="form-stack">
               <input placeholder="Question" value={text} onChange={(e) => setText(e.target.value)} />
               {options.map((option, i) => (
@@ -256,14 +446,14 @@ export default function Admin() {
                   />
                 </div>
               ))}
-              <button onClick={add}>Question add karo</button>
+              <button onClick={add} disabled={!examId}>Question add karo</button>
             </div>
           </section>
 
           <section className="card">
-            <h2>Questions ({questions.length})</h2>
+            <h2>{currentExam?.title || "Exam"} — Questions ({questions.length})</h2>
             {questions.length === 0 ? (
-              <p className="empty-text">Abhi koi question nahi hai</p>
+              <p className="empty-text">Is exam mein abhi koi question nahi hai</p>
             ) : (
               <div className="list-stack">
                 {questions.map((q) => (

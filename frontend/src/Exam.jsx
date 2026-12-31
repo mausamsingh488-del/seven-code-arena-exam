@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import Webcam from "./Webcam";
 
-const log = (what) => api("event", { what }).catch(() => {});
 const formatTime = (sec) => {
   if (sec === null || sec === undefined) return "--:--";
   const m = String(Math.floor(sec / 60)).padStart(2, "0");
@@ -10,7 +9,12 @@ const formatTime = (sec) => {
   return `${m}:${s}`;
 };
 
+const statusClass = (status) =>
+  status === "submit ho gaya" ? "badge success" : status === "chal raha hai" ? "badge warn" : "badge";
+
 export default function Exam() {
+  const [exams, setExams] = useState([]);
+  const [selected, setSelected] = useState(null);
   const [exam, setExam] = useState(null);
   const [answers, setAnswers] = useState({});
   const [result, setResult] = useState(null);
@@ -19,6 +23,45 @@ export default function Exam() {
   const [screen, setScreen] = useState(null);
   const [current, setCurrent] = useState(0); // kaunsa question khula hai
   const [marked, setMarked] = useState({}); // review wale
+
+  const log = (what) => {
+    if (!selected) return;
+    api("event", { examId: selected.id, what }).catch(() => {});
+  };
+
+  async function loadExams() {
+    try {
+      setExams(await api("exams"));
+    } catch (e) {
+      setMessage(e.message);
+    }
+  }
+
+  useEffect(() => { loadExams(); }, []);
+
+  function backToList() {
+    screen?.getTracks().forEach((t) => t.stop());
+    if (document.fullscreenElement) document.exitFullscreen();
+    setSelected(null);
+    setExam(null);
+    setAnswers({});
+    setResult(null);
+    setTimeLeft(null);
+    setScreen(null);
+    setCurrent(0);
+    setMarked({});
+    setMessage("");
+    loadExams();
+  }
+
+  function chooseExam(ex) {
+    setSelected(ex);
+    setMessage("");
+    if (ex.status === "submit ho gaya") {
+      setExam({ title: ex.title, questions: [], endsAt: Date.now() });
+      setResult({ score: ex.score, total: ex.total });
+    }
+  }
 
   async function shareScreen() {
     try {
@@ -39,12 +82,15 @@ export default function Exam() {
   async function start() {
     document.documentElement.requestFullscreen?.().catch(() => {});
     try {
-      const questions = await api("questions");
-      const data = await api("start", {});
-      setExam({ questions, endsAt: Date.now() + data.timeLeft * 1000 });
+      const questions = await api("questions?examId=" + selected.id);
+      const data = await api("start", { examId: selected.id });
+      setExam({ title: data.title, questions, endsAt: Date.now() + data.timeLeft * 1000 });
       setAnswers(data.answers);
       setResult(data.result);
       setTimeLeft(data.timeLeft);
+      setCurrent(0);
+      setMarked({});
+      setMessage("");
     } catch (e) {
       setMessage(e.message);
     }
@@ -53,7 +99,7 @@ export default function Exam() {
   async function save(next) {
     setAnswers(next);
     try {
-      await api("save", { answers: next });
+      await api("save", { examId: selected.id, answers: next });
       setMessage("Saved ✓");
     } catch {
       setMessage("Save nahi hua");
@@ -68,7 +114,7 @@ export default function Exam() {
 
   async function submit() {
     try {
-      setResult(await api("submit", { answers }));
+      setResult(await api("submit", { examId: selected.id, answers }));
     } catch (e) {
       setMessage(e.message);
     }
@@ -97,7 +143,7 @@ export default function Exam() {
       document.removeEventListener("visibilitychange", onTab);
       document.removeEventListener("fullscreenchange", onFull);
     };
-  }, [exam, result]);
+  }, [exam, result, selected]);
 
   useEffect(() => {
     if (!screen) return;
@@ -105,7 +151,7 @@ export default function Exam() {
       setScreen(null);
       if (exam && !result) log("Screen share band");
     };
-  }, [screen, exam, result]);
+  }, [screen, exam, result, selected]);
 
   useEffect(() => {
     if (!result) return;
@@ -115,16 +161,61 @@ export default function Exam() {
 
   const msgClass = message.includes("✓") ? "msg success" : "msg error";
 
+  if (!selected) {
+    return (
+      <section className="card narrow-card">
+        <div className="section-head">
+          <h1>Available Exams</h1>
+          <button className="btn-secondary btn-sm" onClick={loadExams}>Refresh</button>
+        </div>
+        {message && <p className={msgClass}>{message}</p>}
+        {exams.length === 0 ? (
+          <p className="empty-text" style={{ marginTop: 12 }}>Abhi koi exam chalu nahi hai</p>
+        ) : (
+          <div className="list-stack">
+            {exams.map((ex) => (
+              <div className="list-item" key={ex.id}>
+                <div className="list-item-main">
+                  <div className="list-item-title">{ex.title}</div>
+                  <div className="list-item-sub">
+                    {ex.duration_minutes} min • {ex.questionCount} questions
+                    {ex.score !== null && ` • Score: ${ex.score}/${ex.total}`}
+                  </div>
+                  <div style={{ marginTop: 6 }}>
+                    <span className={statusClass(ex.status)}>{ex.status}</span>
+                  </div>
+                </div>
+                <button
+                  className={ex.status === "submit ho gaya" ? "btn-secondary btn-sm" : "btn-sm"}
+                  onClick={() => chooseExam(ex)}
+                >
+                  {ex.status === "submit ho gaya"
+                    ? "Result dekho"
+                    : ex.status === "chal raha hai"
+                      ? "Jaari rakho"
+                      : "Shuru karo"}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    );
+  }
+
   if (!exam) {
     return (
       <div className="card narrow-card">
-        <h1>JavaScript Test</h1>
-        <p>Exam mein camera aur screen share on rahenge. Tab badalna record hoga.</p>
+        <h1>{selected.title}</h1>
+        <p>
+          Duration: {selected.duration_minutes} min • Questions: {selected.questionCount}. Exam mein camera aur screen share on rahenge. Tab badalna record hoga.
+        </p>
         <div className="btn-group" style={{ marginTop: 16 }}>
           <button className={screen ? "btn-success" : "btn-secondary"} onClick={shareScreen}>
             {screen ? "Screen shared ✓" : "Screen share karo"}
           </button>
           <button onClick={start} disabled={!screen}>Exam shuru karo</button>
+          <button className="btn-secondary" onClick={backToList}>Wapas</button>
         </div>
         {message && <p className={msgClass}>{message}</p>}
       </div>
@@ -134,18 +225,28 @@ export default function Exam() {
   if (result) {
     return (
       <div className="card narrow-card text-center">
-        <h1>Exam submit ho gaya</h1>
+        <h1>{exam.title} — Submit ho gaya</h1>
         <p>Aapke jawab save ho gaye hain.</p>
         <div className="score-box">
           <div className="subtle">Aapka Score</div>
           <div className="score-value">{result.score} / {result.total}</div>
         </div>
+        <button className="btn-secondary" style={{ marginTop: 16 }} onClick={backToList}>
+          Exams list par wapas
+        </button>
       </div>
     );
   }
 
   const q = exam.questions[current];
-  if (!q) return <div className="card narrow-card"><p className="empty-text">Abhi koi question nahi hai</p></div>;
+  if (!q) {
+    return (
+      <div className="card narrow-card text-center">
+        <p className="empty-text">Is exam mein abhi koi question nahi hai</p>
+        <button className="btn-secondary" style={{ marginTop: 12 }} onClick={backToList}>Wapas</button>
+      </div>
+    );
+  }
 
   const paletteClass = (item, i) => {
     const cls = ["palette-btn"];
@@ -158,7 +259,7 @@ export default function Exam() {
   return (
     <div>
       <div className="exam-topbar">
-        <h1 className="exam-title">JavaScript Test</h1>
+        <h1 className="exam-title">{exam.title}</h1>
         <div className="exam-status-row">
           {screen ? (
             <span className="badge success">Screen ON ✓</span>
@@ -217,7 +318,7 @@ export default function Exam() {
 
         <aside className="exam-side">
           <div className="card">
-            <Webcam />
+            <Webcam examId={selected.id} />
           </div>
 
           <div className="card">

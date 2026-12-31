@@ -1,31 +1,40 @@
 const express = require("express");
+const path = require("node:path");
 const { randomUUID } = require("node:crypto");
-const { db, hashPassword } = require("./db");
+const { db, hashPassword, defaultExamId } = require("./db");
 
 const app = express();
 app.use(express.json());
 
-const DURATION = 300;
 const MAX_TRIES = 5;
 const LOCK_TIME = 5 * 60 * 1000;
 const fails = new Map(); // galat login ki ginti
 
-db.exec("CREATE TABLE IF NOT EXISTS questions (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, options TEXT, answer TEXT)");
+const NON_VIOLATIONS = new Set(["Wapas aaya", "Fullscreen on", "Chehra wapas theek"]);
+const isViolation = (what) => {
+  const clean = String(what || "").trim();
+  return clean.length > 0 && !NON_VIOLATIONS.has(clean);
+};
 
-const addQuestion = (text, options, answer) =>
-  db.prepare("INSERT INTO questions (text, options, answer) VALUES (?, ?, ?)")
-    .run(text, JSON.stringify(options), answer);
+const getExam = (id) => db.prepare("SELECT * FROM exams WHERE id = ?").get(Number(id));
 
-const getQuestions = () =>
-  db.prepare("SELECT * FROM questions").all()
+const addQuestion = (examId, text, options, answer) =>
+  db.prepare("INSERT INTO questions (exam_id, text, options, answer) VALUES (?, ?, ?, ?)")
+    .run(Number(examId), text, JSON.stringify(options), answer);
+
+const getQuestions = (examId) =>
+  db.prepare("SELECT * FROM questions WHERE exam_id = ? ORDER BY id").all(Number(examId))
     .map((q) => ({ ...q, options: JSON.parse(q.options) }));
 
-if (getQuestions().length === 0) {
-  addQuestion("2 + 2 = ?", ["3", "4", "5"], "4");
-  addQuestion("JS mein constant kaise banate hain?", ["var", "let", "const"], "const");
+const getTotalQuestionsCount = () => db.prepare("SELECT COUNT(*) as c FROM questions").get().c;
+
+if (getTotalQuestionsCount() === 0) {
+  addQuestion(defaultExamId, "2 + 2 = ?", ["3", "4", "5"], "4");
+  addQuestion(defaultExamId, "JS mein constant kaise banate hain?", ["var", "let", "const"], "const");
 }
 
-const getAttempt = (name) => db.prepare("SELECT * FROM attempts WHERE username = ?").get(name);
+const getAttempt = (name, examId) =>
+  db.prepare("SELECT * FROM attempts WHERE username = ? AND exam_id = ?").get(name, Number(examId));
 const isLate = (a) => Date.now() > a.ends + 5000;
 
 app.post("/api/login", (req, res) => {
@@ -63,67 +72,155 @@ app.use("/api", (req, res, next) => {
   next();
 });
 
+// ---- student exams ----
+app.get("/api/exams", (req, res) => {
+  const exams = db.prepare("SELECT * FROM exams WHERE active = 1 ORDER BY id").all();
+  const list = exams.map((ex) => {
+    const questionCount = db.prepare("SELECT COUNT(*) as c FROM questions WHERE exam_id = ?").get(ex.id).c;
+    const attempt = getAttempt(req.user.username, ex.id);
+    const status = !attempt
+      ? "shuru nahi hua"
+      : attempt.score === null
+        ? "chal raha hai"
+        : "submit ho gaya";
+    return {
+      id: ex.id,
+      title: ex.title,
+      duration_minutes: ex.duration_minutes,
+      questionCount,
+      status,
+      score: attempt ? attempt.score : null,
+      total: questionCount,
+      timeLeft: attempt ? Math.max(0, Math.ceil((attempt.ends - Date.now()) / 1000)) : null,
+    };
+  });
+  res.json(list);
+});
+
 app.get("/api/questions", (req, res) => {
-  res.json(getQuestions().map(({ answer, ...rest }) => rest));
+  const examId = Number(req.query.examId || defaultExamId);
+  const exam = getExam(examId);
+  if (!exam) return res.status(404).json({ error: "Exam nahi mila" });
+  const attempt = getAttempt(req.user.username, examId);
+  if (!exam.active && !attempt && req.user.role !== "admin") {
+    return res.status(403).json({ error: "Yeh exam band hai" });
+  }
+  res.json(getQuestions(examId).map(({ answer, ...rest }) => rest));
 });
 
 app.post("/api/start", (req, res) => {
   const name = req.user.username;
-  if (!getAttempt(name)) {
-    db.prepare("INSERT INTO attempts (username, ends, answers) VALUES (?, ?, '{}')")
-      .run(name, Date.now() + DURATION * 1000);
+  const examId = Number(req.body?.examId || defaultExamId);
+  const exam = getExam(examId);
+  if (!exam) return res.status(404).json({ error: "Exam nahi mila" });
+
+  let a = getAttempt(name, examId);
+  if (!a) {
+    if (!exam.active) return res.status(403).json({ error: "Yeh exam band hai" });
+    const ends = Date.now() + exam.duration_minutes * 60 * 1000;
+    db.prepare("INSERT INTO attempts (username, exam_id, ends, score, answers) VALUES (?, ?, ?, NULL, '{}')")
+      .run(name, examId, ends);
+    a = getAttempt(name, examId);
   }
-  const a = getAttempt(name);
+
+  const total = getQuestions(examId).length;
   res.json({
+    examId,
+    title: exam.title,
+    duration_minutes: exam.duration_minutes,
     timeLeft: Math.max(0, Math.ceil((a.ends - Date.now()) / 1000)),
-    answers: JSON.parse(a.answers),
-    result: a.score === null ? null : { score: a.score, total: getQuestions().length },
+    answers: JSON.parse(a.answers || "{}"),
+    result: a.score === null ? null : { score: a.score, total },
   });
 });
 
 app.post("/api/save", (req, res) => {
-  const a = getAttempt(req.user.username);
+  const examId = Number(req.body?.examId || defaultExamId);
+  const a = getAttempt(req.user.username, examId);
   if (!a || a.score !== null || isLate(a)) return res.status(400).json({ saved: false });
-  db.prepare("UPDATE attempts SET answers = ? WHERE username = ?")
-    .run(JSON.stringify(req.body?.answers || {}), a.username);
+  db.prepare("UPDATE attempts SET answers = ? WHERE username = ? AND exam_id = ?")
+    .run(JSON.stringify(req.body?.answers || {}), a.username, examId);
   res.json({ saved: true });
 });
 
 app.post("/api/submit", (req, res) => {
-  const a = getAttempt(req.user.username);
+  const examId = Number(req.body?.examId || defaultExamId);
+  const a = getAttempt(req.user.username, examId);
   if (!a) return res.status(400).json({ error: "Exam shuru nahi hua" });
-  const questions = getQuestions();
+  const questions = getQuestions(examId);
   let score = a.score;
   if (score === null) {
-    const answers = isLate(a) ? JSON.parse(a.answers) : req.body?.answers || {};
+    const answers = isLate(a) ? JSON.parse(a.answers || "{}") : req.body?.answers || {};
     score = questions.filter((q) => answers[q.id] === q.answer).length;
-    db.prepare("UPDATE attempts SET score = ? WHERE username = ?").run(score, a.username);
+    db.prepare("UPDATE attempts SET score = ? WHERE username = ? AND exam_id = ?")
+      .run(score, a.username, examId);
   }
   res.json({ score, total: questions.length });
 });
 
 app.post("/api/event", (req, res) => {
-  db.prepare("INSERT INTO logs (username, what, time) VALUES (?, ?, ?)")
-    .run(req.user.username, String(req.body?.what || ""), new Date().toLocaleString());
+  const examId = Number(req.body?.examId || defaultExamId);
+  if (!getExam(examId)) return res.status(400).json({ error: "Exam nahi mila" });
+  db.prepare("INSERT INTO logs (username, exam_id, what, time) VALUES (?, ?, ?, ?)")
+    .run(req.user.username, examId, String(req.body?.what || ""), new Date().toLocaleString());
   res.json({ saved: true });
 });
 
+// ---- admin middleware ----
 app.use("/api/admin", (req, res, next) => {
   if (req.user.role !== "admin") return res.status(403).json({ error: "Sirf admin" });
   next();
 });
 
-const NON_VIOLATIONS = new Set(["Wapas aaya", "Fullscreen on", "Chehra wapas theek"]);
-const isViolation = (what) => {
-  const clean = String(what || "").trim();
-  return clean.length > 0 && !NON_VIOLATIONS.has(clean);
-};
+// ---- admin exams ----
+app.get("/api/admin/exams", (req, res) => {
+  const exams = db.prepare("SELECT * FROM exams ORDER BY id").all();
+  res.json(exams.map((ex) => ({
+    ...ex,
+    questionCount: db.prepare("SELECT COUNT(*) as c FROM questions WHERE exam_id = ?").get(ex.id).c,
+    attemptCount: db.prepare("SELECT COUNT(*) as c FROM attempts WHERE exam_id = ?").get(ex.id).c,
+  })));
+});
 
+app.post("/api/admin/exams", (req, res) => {
+  const title = String(req.body?.title || "").trim();
+  const duration = Number(req.body?.duration_minutes);
+  const active = req.body?.active === undefined ? 1 : (req.body.active ? 1 : 0);
+  if (!title || !Number.isInteger(duration) || duration < 1 || duration > 300) {
+    return res.status(400).json({ error: "Exam title aur duration (1-300 minute) sahi daalo" });
+  }
+  const info = db.prepare("INSERT INTO exams (title, duration_minutes, active) VALUES (?, ?, ?)")
+    .run(title, duration, active);
+  res.json({ done: true, id: Number(info.lastInsertRowid) });
+});
+
+app.post("/api/admin/exams/update", (req, res) => {
+  const id = Number(req.body?.id);
+  const existing = getExam(id);
+  if (!existing) return res.status(404).json({ error: "Exam nahi mila" });
+
+  const title = req.body?.title === undefined ? existing.title : String(req.body.title).trim();
+  const duration = req.body?.duration_minutes === undefined ? existing.duration_minutes : Number(req.body.duration_minutes);
+  const active = req.body?.active === undefined ? existing.active : (req.body.active ? 1 : 0);
+
+  if (!title || !Number.isInteger(duration) || duration < 1 || duration > 300) {
+    return res.status(400).json({ error: "Exam title aur duration (1-300 minute) sahi daalo" });
+  }
+  db.prepare("UPDATE exams SET title = ?, duration_minutes = ?, active = ? WHERE id = ?")
+    .run(title, duration, active, id);
+  res.json({ done: true });
+});
+
+// ---- admin report & reset ----
 app.get("/api/admin/report", (req, res) => {
+  const examId = Number(req.query.examId || defaultExamId);
+  const exam = getExam(examId);
+  if (!exam) return res.status(404).json({ error: "Exam nahi mila" });
+
   const users = db.prepare("SELECT username FROM users WHERE role = 'student'").all();
-  const attempts = db.prepare("SELECT username, score FROM attempts").all();
-  const rawEvents = db.prepare("SELECT * FROM logs ORDER BY id DESC").all();
-  const totalQuestions = getQuestions().length;
+  const attempts = db.prepare("SELECT username, score FROM attempts WHERE exam_id = ?").all(examId);
+  const rawEvents = db.prepare("SELECT * FROM logs WHERE exam_id = ? ORDER BY id DESC").all(examId);
+  const totalQuestions = getQuestions(examId).length;
 
   const attemptMap = new Map(attempts.map((a) => [a.username, a]));
   const eventsByUser = new Map();
@@ -159,17 +256,26 @@ app.get("/api/admin/report", (req, res) => {
     };
   });
 
-  res.json({ results: attempts, events, students, totalQuestions });
+  res.json({ exam, results: attempts, events, students, totalQuestions });
 });
 
 app.post("/api/admin/reset", (req, res) => {
-  db.prepare("DELETE FROM attempts WHERE username = ?").run(String(req.body?.username));
+  const username = String(req.body?.username || "");
+  const examId = Number(req.body?.examId || defaultExamId);
+  db.prepare("DELETE FROM attempts WHERE username = ? AND exam_id = ?").run(username, examId);
   res.json({ done: true });
 });
 
-app.get("/api/admin/questions", (req, res) => res.json(getQuestions()));
+// ---- admin questions ----
+app.get("/api/admin/questions", (req, res) => {
+  const examId = Number(req.query.examId || defaultExamId);
+  if (!getExam(examId)) return res.status(404).json({ error: "Exam nahi mila" });
+  res.json(getQuestions(examId));
+});
 
 app.post("/api/admin/questions", (req, res) => {
+  const examId = Number(req.body?.examId || defaultExamId);
+  if (!getExam(examId)) return res.status(404).json({ error: "Exam nahi mila" });
   const text = String(req.body?.text || "").trim();
   const options = (Array.isArray(req.body?.options) ? req.body.options : [])
     .map((o) => String(o).trim()).filter(Boolean);
@@ -178,7 +284,7 @@ app.post("/api/admin/questions", (req, res) => {
   if (!text || options.length < 2 || new Set(options).size !== options.length || !options.includes(answer)) {
     return res.status(400).json({ error: "Question, 2 alag options aur sahi jawab zaroori hai" });
   }
-  addQuestion(text, options, answer);
+  addQuestion(examId, text, options, answer);
   res.json({ done: true });
 });
 
@@ -187,13 +293,6 @@ app.post("/api/admin/questions/delete", (req, res) => {
   res.json({ done: true });
 });
 
-app.listen(5000, (error) => {
-  if (error) throw error;
-  console.log("Server: http://localhost:5000");
-});
-
-// build kiya hua frontend isi server se dikhao
-app.use(express.static(require("node:path").join(__dirname, "../frontend/dist")));
 // ---- admin se students ----
 app.get("/api/admin/users", (req, res) => {
   res.json(db.prepare("SELECT username FROM users WHERE role = 'student'").all());
@@ -222,4 +321,12 @@ app.post("/api/admin/users/delete", (req, res) => {
     db.prepare(`DELETE FROM ${table} WHERE username = ?`).run(name);
   }
   res.json({ done: true });
+});
+
+// build kiya hua frontend isi server se dikhao
+app.use(express.static(path.join(__dirname, "../frontend/dist")));
+
+app.listen(5000, (error) => {
+  if (error) throw error;
+  console.log("Server: http://localhost:5000");
 });
