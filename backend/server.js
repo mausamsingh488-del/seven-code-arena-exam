@@ -112,8 +112,13 @@ app.get("/api/questions", (req, res) => {
   const exam = getExam(examId);
   if (!exam) return res.status(404).json({ error: "Exam nahi mila" });
   const attempt = getAttempt(req.user.username, examId);
-  if (!exam.active && !attempt && req.user.role !== "admin") {
-    return res.status(403).json({ error: "Yeh exam band hai" });
+  if (req.user.role !== "admin") {
+    if (!exam.active && !attempt) {
+      return res.status(403).json({ error: "Yeh exam band hai" });
+    }
+    if (!attempt) {
+      return res.status(403).json({ error: "Pehle exam shuru karo" });
+    }
   }
   res.json(getQuestions(examId).map(({ answer, ...rest }) => rest));
 });

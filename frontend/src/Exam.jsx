@@ -128,8 +128,8 @@ export default function Exam() {
     ignoreEventsUntilRef.current = Date.now() + 2500;
     document.documentElement.requestFullscreen?.().catch(() => {});
     try {
-      const questions = await api("questions?examId=" + selected.id);
       const data = await api("start", { examId: selected.id });
+      const questions = await api("questions?examId=" + selected.id);
       setExam({ title: data.title, questions, endsAt: Date.now() + data.timeLeft * 1000 });
       setAnswers(data.answers);
       setResult(data.result);

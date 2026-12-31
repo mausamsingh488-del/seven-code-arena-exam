@@ -119,7 +119,20 @@ describe("Login aur access control", () => {
     assert.equal((await call("admin/reset", studentToken, { username: studentUser, examId: 1 })).status, 403);
   });
 
-  it("student ko questions mein answer nahi dikhta", async () => {
+  it("student bina start kiye questions nahi dekh sakta, admin dekh sakta hai", async () => {
+    const blocked = await call("questions?examId=1", studentToken);
+    assert.equal(blocked.status, 403);
+
+    const adminQs = await call("questions?examId=1", adminToken);
+    assert.equal(adminQs.status, 200);
+    assert.ok(adminQs.data.length >= 2);
+    assert.ok(adminQs.data.every((q) => !("answer" in q)));
+  });
+
+  it("start karne ke baad student ko questions milte hain par answer nahi dikhta", async () => {
+    const start1 = await call("start", studentToken, { examId: 1 });
+    assert.equal(start1.status, 200);
+
     const qs = await call("questions?examId=1", studentToken);
     assert.equal(qs.status, 200);
     assert.ok(qs.data.length >= 2);
@@ -129,13 +142,13 @@ describe("Login aur access control", () => {
 
 describe("Exam save, submit aur time khatam hone par lock", () => {
   it("save, reload, submit aur double-submit safety", async () => {
-    const qs = await call("questions?examId=1", studentToken);
-    const adminQs = await call("admin/questions?examId=1", adminToken);
-    const q1 = adminQs.data[0];
-
     const start1 = await call("start", studentToken, { examId: 1 });
     assert.equal(start1.status, 200);
     assert.ok(start1.data.timeLeft > 0 && start1.data.timeLeft <= 300);
+
+    const qs = await call("questions?examId=1", studentToken);
+    const adminQs = await call("admin/questions?examId=1", adminToken);
+    const q1 = adminQs.data[0];
 
     const answers = { [q1.id]: q1.answer };
     const saved = await call("save", studentToken, { examId: 1, answers });
@@ -227,15 +240,19 @@ describe("Multiple exams aur violation limit", () => {
       answer: "heading",
     });
 
-    const qs = await call("questions?examId=" + examId, studentToken);
-    assert.equal(qs.data.length, 1);
-    assert.ok(!("answer" in qs.data[0]));
+    // Start se pehle student ko questions nahi milne chahiye (403)
+    assert.equal((await call("questions?examId=" + examId, studentToken)).status, 403);
 
     const start = await call("start", studentToken, { examId });
     assert.equal(start.status, 200);
     assert.equal(start.data.title, "HTML Basics");
     assert.ok(start.data.timeLeft > 170 && start.data.timeLeft <= 180);
     assert.equal(start.data.violationLimit, 2);
+
+    const qs = await call("questions?examId=" + examId, studentToken);
+    assert.equal(qs.status, 200);
+    assert.equal(qs.data.length, 1);
+    assert.ok(!("answer" in qs.data[0]));
 
     // Answer save karo (auto-submit ke waqt yahi grade hona chahiye)
     await call("save", studentToken, { examId, answers: { [qs.data[0].id]: "heading" } });
