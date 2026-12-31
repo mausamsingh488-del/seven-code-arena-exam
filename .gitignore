@@ -1,0 +1,20 @@
+# Dependencies & build
+node_modules/
+frontend/dist/
+
+# Secrets & environment files
+.env
+.env.*
+
+# SQLite databases & backups
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.bak
+backups/
+
+# OS / logs
+.DS_Store
+*.log
