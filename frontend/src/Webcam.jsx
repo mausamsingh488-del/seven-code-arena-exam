@@ -78,11 +78,17 @@ export default function Webcam() {
     };
   }, []);
 
+  const camClass =
+    status === "Camera ON" ? "badge success" : status.includes("permission") ? "badge warn" : "badge error";
+  const faceClass = face.includes("✓") ? "badge success" : "badge warn";
+
   return (
-    <div>
-      <video ref={videoRef} autoPlay playsInline muted width="300" />
-      <p>{status}</p>
-      <p>{face}</p>
+    <div className="webcam-box">
+      <video className="webcam-video" ref={videoRef} autoPlay playsInline muted />
+      <div className="webcam-statuses">
+        <span className={camClass}>{status}</span>
+        {face && <span className={faceClass}>{face}</span>}
+      </div>
     </div>
   );
 }

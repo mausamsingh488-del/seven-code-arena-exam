@@ -3,6 +3,12 @@ import { api } from "./api";
 import Webcam from "./Webcam";
 
 const log = (what) => api("event", { what }).catch(() => {});
+const formatTime = (sec) => {
+  if (sec === null || sec === undefined) return "--:--";
+  const m = String(Math.floor(sec / 60)).padStart(2, "0");
+  const s = String(sec % 60).padStart(2, "0");
+  return `${m}:${s}`;
+};
 
 export default function Exam() {
   const [exam, setExam] = useState(null);
@@ -107,83 +113,134 @@ export default function Exam() {
     if (document.fullscreenElement) document.exitFullscreen();
   }, [result]);
 
+  const msgClass = message.includes("✓") ? "msg success" : "msg error";
+
   if (!exam) {
     return (
-      <div>
+      <div className="card narrow-card">
         <h1>JavaScript Test</h1>
         <p>Exam mein camera aur screen share on rahenge. Tab badalna record hoga.</p>
-        <button onClick={shareScreen}>{screen ? "Screen shared ✓" : "Screen share karo"}</button>
-        <button onClick={start} disabled={!screen}>Exam shuru karo</button>
-        <p>{message}</p>
+        <div className="btn-group" style={{ marginTop: 16 }}>
+          <button className={screen ? "btn-success" : "btn-secondary"} onClick={shareScreen}>
+            {screen ? "Screen shared ✓" : "Screen share karo"}
+          </button>
+          <button onClick={start} disabled={!screen}>Exam shuru karo</button>
+        </div>
+        {message && <p className={msgClass}>{message}</p>}
       </div>
     );
   }
 
   if (result) {
     return (
-      <div>
+      <div className="card narrow-card text-center">
         <h1>Exam submit ho gaya</h1>
-        <h2>Score: {result.score} / {result.total}</h2>
+        <p>Aapke jawab save ho gaye hain.</p>
+        <div className="score-box">
+          <div className="subtle">Aapka Score</div>
+          <div className="score-value">{result.score} / {result.total}</div>
+        </div>
       </div>
     );
   }
 
   const q = exam.questions[current];
-  if (!q) return <p>Abhi koi question nahi hai</p>;
+  if (!q) return <div className="card narrow-card"><p className="empty-text">Abhi koi question nahi hai</p></div>;
 
-  const color = (item) =>
-    marked[item.id] ? "#d97706" : answers[item.id] ? "#16a34a" : "#4b5563";
+  const paletteClass = (item, i) => {
+    const cls = ["palette-btn"];
+    if (marked[item.id]) cls.push("review");
+    else if (answers[item.id]) cls.push("answered");
+    if (i === current) cls.push("active");
+    return cls.join(" ");
+  };
 
   return (
     <div>
-      <h1>JavaScript Test</h1>
-      <h2>Time: {timeLeft} sec</h2>
-      <Webcam />
-      {screen ? (
-        <p>Screen share: ON ✓</p>
-      ) : (
-        <p>
-          Screen share band hai. <button onClick={shareScreen}>Dobara share karo</button>
-        </p>
-      )}
-
-      <div>
-        {exam.questions.map((item, i) => (
-          <button
-            key={item.id}
-            onClick={() => setCurrent(i)}
-            style={{ background: color(item), outline: i === current ? "3px solid white" : "none" }}
-          >
-            {i + 1}
-          </button>
-        ))}
+      <div className="exam-topbar">
+        <h1 className="exam-title">JavaScript Test</h1>
+        <div className="exam-status-row">
+          {screen ? (
+            <span className="badge success">Screen ON ✓</span>
+          ) : (
+            <button className="btn-warn btn-sm" onClick={shareScreen}>Screen dobara share karo</button>
+          )}
+          <div className={"timer-pill" + (timeLeft !== null && timeLeft <= 60 ? " low" : "")}>
+            Time: {formatTime(timeLeft)}
+          </div>
+        </div>
       </div>
-      <p>Hara: jawab diya, Narangi: review, Slaty: khali</p>
 
-      <h2>Question {current + 1} / {exam.questions.length}</h2>
-      <p>{q.text}</p>
-      {q.options.map((option) => (
-        <label key={option}>
-          <input
-            type="radio"
-            name={"q" + q.id}
-            checked={answers[q.id] === option}
-            onChange={() => save({ ...answers, [q.id]: option })}
-          />
-          {option}
-        </label>
-      ))}
-      <p>{message}</p>
+      <div className="exam-layout">
+        <section className="card">
+          <div className="question-meta">
+            <span>Question {current + 1} / {exam.questions.length}</span>
+            {marked[q.id] && <span className="badge warn">Marked for Review</span>}
+          </div>
+          <div className="question-text">{q.text}</div>
 
-      <div>
-        <button onClick={() => setCurrent(current - 1)} disabled={current === 0}>Previous</button>
-        <button onClick={() => setCurrent(current + 1)} disabled={current === exam.questions.length - 1}>Next</button>
-        <button onClick={() => setMarked({ ...marked, [q.id]: !marked[q.id] })}>
-          {marked[q.id] ? "Review hatao" : "Mark for Review"}
-        </button>
-        <button onClick={() => clearAnswer(q.id)} disabled={!answers[q.id]}>Clear Response</button>
+          <div className="options-list">
+            {q.options.map((option) => (
+              <label key={option} className="option-card">
+                <input
+                  type="radio"
+                  name={"q" + q.id}
+                  checked={answers[q.id] === option}
+                  onChange={() => save({ ...answers, [q.id]: option })}
+                />
+                <span>{option}</span>
+              </label>
+            ))}
+          </div>
+
+          {message && <p className={msgClass}>{message}</p>}
+
+          <div className="exam-actions">
+            <button className="btn-secondary" onClick={() => setCurrent(current - 1)} disabled={current === 0}>
+              Previous
+            </button>
+            <button className="btn-secondary" onClick={() => setCurrent(current + 1)} disabled={current === exam.questions.length - 1}>
+              Next
+            </button>
+            <button className="btn-warn" onClick={() => setMarked({ ...marked, [q.id]: !marked[q.id] })}>
+              {marked[q.id] ? "Review hatao" : "Mark for Review"}
+            </button>
+            <button className="btn-secondary" onClick={() => clearAnswer(q.id)} disabled={!answers[q.id]}>
+              Clear Response
+            </button>
+          </div>
+
+          <div className="submit-bar">
+            <button className="btn-success" onClick={submit}>Submit Exam</button>
+          </div>
+        </section>
+
+        <aside className="exam-side">
+          <div className="card">
+            <Webcam />
+          </div>
+
+          <div className="card">
+            <h3>Question Palette</h3>
+            <div className="palette-grid">
+              {exam.questions.map((item, i) => (
+                <button
+                  key={item.id}
+                  className={paletteClass(item, i)}
+                  onClick={() => setCurrent(i)}
+                >
+                  {i + 1}
+                </button>
+              ))}
+            </div>
+            <div className="legend">
+              <span className="legend-item"><i className="legend-dot answered" /> Jawab</span>
+              <span className="legend-item"><i className="legend-dot review" /> Review</span>
+              <span className="legend-item"><i className="legend-dot empty" /> Khali</span>
+            </div>
+          </div>
+        </aside>
       </div>
-      <button onClick={submit}>Submit</button>
     </div>
   );
 }
