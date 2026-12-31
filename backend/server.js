@@ -389,7 +389,8 @@ app.post("/api/admin/users/delete", (req, res) => {
 // build kiya hua frontend isi server se dikhao
 app.use(express.static(path.join(__dirname, "../frontend/dist")));
 
-app.listen(5000, (error) => {
+const PORT = Number(process.env.PORT) || 5000;
+app.listen(PORT, (error) => {
   if (error) throw error;
-  console.log("Server: http://localhost:5000");
+  console.log(`Server: http://localhost:${PORT}`);
 });
