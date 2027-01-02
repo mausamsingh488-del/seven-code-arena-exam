@@ -248,13 +248,14 @@ flowchart TD
 
 ### 4.10 Admin Report aur CSV Download
 - **Files & Functions:**
-  - Backend: `backend/server.js` → `GET /api/admin/report`
+  - Backend: `backend/server.js` → `formatIST(value)`, `GET /api/admin/report`
   - Frontend: `frontend/src/Admin.jsx` → `csvCell(value)`, `downloadCsv(rows, examTitle)`, `reportRows` filter/sort logic
 - **Kaise kaam karta hai:**
   - `GET /api/admin/report?examId=...` us exam ke saare attempts aur logs (`ORDER BY id DESC`) plus `role = 'student'` users ko merge karke `students` array banata hai.
-  - Har row mein: `username`, `score`, `total`, `violations` (logs mein se non-violations hata kar), `attemptViolations` (current attempt counter), `autoSubmitted`, `status` (`shuru nahi hua` / `chal raha hai` / `submit ho gaya` / `auto-submit`), aur `logs`.
+  - Har row mein: `username`, `score`, `total`, **`violations`** (`attempt.violation_count`, wahi ginti jo auto-submit ke liye use hoti hai; no attempt/reset par `0`), `attemptViolations` (same value), `totalViolationLogs` (historical violation logs count), `autoSubmitted`, `status` (`shuru nahi hua` / `chal raha hai` / `submit ho gaya` / `auto-submit`), aur `logs`.
+  - Purane `logs` kabhi delete nahi hote. Har log ka time `formatIST()` se India time (`Asia/Kolkata`, `DD/MM/YYYY, HH:MM:SS am/pm IST`) mein aata hai.
   - Report tab mein **exam picker**, **naam se search** (case-insensitive), **sort** (`violations-desc`, `violations-asc`, `name-asc`), aur row click karke **time ke saath logs** (with `Violation` / `Normal` badge) milte hain.
-  - **CSV Download** currently filtered/sorted rows ko UTF-8 BOM (`\uFEFF`) ke saath download karta hai (`<exam-slug>-report.csv`).
+  - **CSV Download** currently filtered/sorted rows ko UTF-8 BOM (`\uFEFF`) ke saath download karta hai (`<exam-slug>-report.csv`), columns: `Exam, Naam, Score, Total, Violations, Status, Logs`.
   - **CSV Injection Safety (`csvCell`):**
     - Agar cell `/^[\s]*[=+\-@]|^[\t\r]/` se match kare to aage `'` lagaya jata hai (Excel formula injection rokne ke liye).
     - Agar cell mein `,`, `"`, `\n`, ya `\r` ho to double-quotes mein wrap karke internal `"` ko `""` kiya jata hai.
@@ -316,7 +317,7 @@ flowchart TD
 | `id` | `INTEGER` | `PRIMARY KEY` | Auto-assigned row ID |
 | `username` | `TEXT` | — | Kis user ka event hai |
 | `what` | `TEXT` | — | Event message (e.g. `"Tab chhoda"`) |
-| `time` | `TEXT` | — | Server local date/time string (`new Date().toLocaleString()`) |
+| `time` | `TEXT` | — | India time (`Asia/Kolkata`) string via `formatIST()` (`DD/MM/YYYY, HH:MM:SS am/pm IST`) |
 | `exam_id` | `INTEGER` | *(added by migration)* | Kis exam ka log hai (`exams.id`) |
 
 ### Local `exam.db` mein dikhi purani unused tables
@@ -347,11 +348,11 @@ Auth header (except `/api/login`): `Authorization: Bearer <token>`
 | `POST` | `/api/start` | Logged-in user | Attempt banati/reload karti hai; server-side `ends` tay karti hai; returns `{ examId, title, duration_minutes, violationLimit, violationCount, timeLeft, answers, result }` |
 | `POST` | `/api/save` | Logged-in user | Active aur non-late attempt ke `answers` JSON save karti hai; submit/late par `400 { saved: false }` |
 | `POST` | `/api/submit` | Logged-in user | Attempt grade karti hai (late hone par last saved `a.answers` se); double-submit par wahi score; returns `{ score, total, autoSubmitted }` |
-| `POST` | `/api/event` | Logged-in user | Event `logs` mein save karti hai; violation + 4s cooldown + `limit > 0` par `violation_count` badhati hai; limit cross par last saved answers se auto-submit |
+| `POST` | `/api/event` | Logged-in user | Event `logs` mein India time (`Asia/Kolkata` IST) ke saath save karti hai; violation + 4s cooldown + `limit > 0` par `violation_count` badhati hai; limit cross par last saved answers se auto-submit |
 | `GET` | `/api/admin/exams` | Sirf `admin` | Saare exams (chalu + band) `questionCount` aur `attemptCount` ke saath |
 | `POST` | `/api/admin/exams` | Sirf `admin` | Naya exam banati hai (`title`, `duration_minutes` 1–300, optional `active`, `violation_limit` 0–100 default 5) |
 | `POST` | `/api/admin/exams/update` | Sirf `admin` | Existing exam ka `title`, `duration_minutes`, `active`, ya `violation_limit` update karti hai |
-| `GET` | `/api/admin/report?examId=...` | Sirf `admin` | Selected exam ki report: `{ exam, results, events, students, totalQuestions }` (`isViolation`, `attemptViolations`, `autoSubmitted`, `status`) |
+| `GET` | `/api/admin/report?examId=...` | Sirf `admin` | Selected exam ki report: `{ exam, results, events, students, totalQuestions }`; `violations` === `attemptViolations` (auto-submit count), `totalViolationLogs`, `time` IST mein |
 | `POST` | `/api/admin/reset` | Sirf `admin` | `{ username, examId }` ka attempt delete karti hai (ginti 0); purane `logs` safe rehte hain |
 | `GET` | `/api/admin/questions?examId=...` | Sirf `admin` | Selected exam ke saare questions **`answer` ke saath** |
 | `POST` | `/api/admin/questions` | Sirf `admin` | `{ examId, text, options, answer }` validate karke question add karti hai (min 2 unique options, valid answer) |
@@ -403,10 +404,10 @@ node create-user.js <student-name> <strong-password> student
 npm test        # root se -> cd backend && npm test -> node --test test.js
 ```
 
-`backend/test.js` ke 4 suites (11 tests):
+`backend/test.js` ke 4 suites (12 tests):
 1. **Login aur access control:** galat password `401`, 5 tries ke baad `429` lock, invalid token `401`, student ko admin APIs par `403`, student bina start kiye `GET /api/questions` par `403` (admin ko `200`), start ke baad student ko `200` aur questions mein `answer` hidden.
 2. **Exam save, submit aur time lock:** save/reload/submit/double-submit, expired `ends` ke baad save `400` aur submit sirf last saved answers se grade.
-3. **Multiple exams aur violation limit:** create/edit/band-chalu, inactive `403`, non-violations ignored, 4s burst dedupe, 2nd violation par auto-submit (last saved answers se), report `"auto-submit"`, reset par ginti 0 & logs safe, `limit = 0` par auto-submit band, question add/delete.
+3. **Multiple exams aur violation limit:** create/edit/band-chalu, inactive `403`, non-violations ignored, 4s burst dedupe, report `violations === attemptViolations` (logs safe), 2nd violation par auto-submit (last saved answers se), report `"auto-submit"`, reset par ginti 0 & logs safe, `limit = 0` par auto-submit band + report violations `0`, `Asia/Kolkata` (IST) log save + UTC ISO conversion, question add/delete.
 4. **Database migration (idempotent):** legacy schema temp DB par `db.js` 2 baar run karke verify.
 
 Test apna temporary `DB_PATH` (`os.tmpdir()`), random port (`5055–5454`), aur random passwords use karta hai — asli `exam.db` ko touch nahi karta.
@@ -442,7 +443,7 @@ Test apna temporary `DB_PATH` (`os.tmpdir()`), random port (`5055–5454`), aur 
 3. **Logout server token revoke nahi karta** — `App.jsx` sirf `sessionStorage.clear()` karta hai; `tokens` table mein token 8 ghante valid rehta hai (expired tokens ka cleanup job bhi nahi hai).
 4. **External CDN dependency (`Webcam.jsx`)** — MediaPipe WASM (`cdn.jsdelivr.net`) aur model (`storage.googleapis.com`) internet/CDN se load hote hain; offline ya blocked network par face detection nahi chalega.
 5. **Client-side proctoring limitations** — Tab, fullscreen, screen share aur webcam checks browser APIs par hain; doosra device/phone ya tampered browser ko rokna sambhav nahi.
-6. **`violation_count` aur `logs` difference** — Reset par attempt counter `0` hota hai, par purane logs delete nahi hote; isliye report mein total log count aur attempt count alag-alag dikhte hain (clear labeled hai).
+6. **Purane logs aur reset** — Report & CSV ka `Violations` count ab auto-submit counter (`attempt.violation_count`) ke exact barabar hai; reset par `0` hota hai, par purane logs delete nahi hote (`totalViolationLogs` API mein alag se milta hai).
 7. **4s cooldown trade-off** — `VIOLATION_COOLDOWN_MS = 4000` ms ke andar agar 2 alag genuine violations hon to doosra log save hoga par counter mein count nahi hoga.
 8. **Score vs changed questions** — Question add/delete karne ke baad pehle submitted attempts ka `score` purana rehta hai, jabki report mein `total` current questions count dikhata hai.
 9. **Student delete par orphan logs** — `POST /api/admin/users/delete` `logs` table delete nahi karta, isliye purane logs ki wajah se report mein deleted student ka naam dikh sakta hai.
@@ -450,7 +451,7 @@ Test apna temporary `DB_PATH` (`os.tmpdir()`), random port (`5055–5454`), aur 
 11. **`create-user.js` mein validation nahi** — Password minimum length ya username regex check sirf `POST /api/admin/users` mein hai.
 12. **Minor UX / Code items:**
     - Login page mein `<form onSubmit>` nahi hai (Enter key se submit nahi hota, button click zaroori hai).
-    - `logs.time` server locale string (`toLocaleString()`) hai, ISO timestamp nahi.
+    - Naye logs `Asia/Kolkata` (IST) format mein save hote hain; purane local `exam.db` ke `dd/mm/yyyy` logs bina `"IST"` tag ke waise hi rakhe gaye hain.
     - `Exam.jsx` mein `marked` (review flags) refresh par persist nahi hote.
     - `oxlint` mein 8 minor React hook warnings hain (`0` errors).
     - Unused template files (`frontend/src/App.css`, `frontend/src/assets/*`) aur local `exam.db` mein purani unused tables (`drafts`, `events`, `sessions`) maujood hain.

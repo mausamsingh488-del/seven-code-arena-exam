@@ -2,7 +2,17 @@
 
 Online exam aur proctoring system jisme student ke browser mein camera/face detection (MediaPipe) aur screen share check chalta hai, aur exam timer, auto-save, scoring, multiple exams, violation limits aur admin report server (`Express 5` + `node:sqlite`) par manage hote hain.
 
-> **Privacy Note:** Camera aur screen ki video **record ya upload nahi hoti**. Face detection sirf student ke browser mein chalta hai. Server par sirf answers, score, aur activity logs (jaise tab change, fullscreen, screen share, camera/face alerts) save hote hain.
+> **Privacy Note:** Camera aur screen ki video **record ya upload nahi hoti**. Face detection sirf student ke browser mein chalta hai. Server par sirf answers, score, aur activity logs (India time `Asia/Kolkata` IST mein) save hote hain.
+
+### Main Features
+
+- Role-based login (`admin` / `student`) with 5-attempt lockout (5 min)
+- Consent screen, server-side timer, auto-save, question palette & mark for review
+- Screen share (`Entire Screen`) check + browser-only MediaPipe face detection
+- Multiple exams: title, duration (minutes), violation limit (`0` = band), chalu/band toggle
+- `/api/questions` student ko tabhi milta hai jab attempt shuru ho chuka ho (admin ko chhod kar)
+- Violation limit warning, 4s burst dedupe, last saved answers se server-side auto-submit
+- Admin report + CSV download (safe escaping): violations count auto-submit counter ke barabar, logs time `Asia/Kolkata` (IST) mein, purane logs delete nahi hote
 
 ---
 
@@ -85,7 +95,7 @@ Server startup par agar `ADMIN_USER` aur `ADMIN_PASS` set hon, to `db.js` automa
 npm test
 ```
 
-- `backend/test.js` built-in `node:test` use karta hai (koi extra library nahi).
+- `backend/test.js` built-in `node:test` use karta hai (koi extra library nahi) — **12 automated tests** (4 suites) cover karte hain: login/lockout, 401/403, `/api/questions` start guard, answer hiding, save/submit/late lock, multiple exams, violation limit dedupe/auto-submit, report/reset sync, IST log time aur idempotent migration.
 - Test apna alag temporary `DB_PATH` (`os.tmpdir()`), alag port aur random passwords use karta hai.
 - Asli `backend/exam.db` ko **bilkul touch nahi karta**, aur kaam khatam hone par temporary folder delete kar deta hai.
 
