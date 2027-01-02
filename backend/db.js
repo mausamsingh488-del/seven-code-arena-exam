@@ -32,6 +32,19 @@ db.exec(`
     granted_at TEXT NOT NULL,
     PRIMARY KEY (username, exam_id)
   );
+  CREATE TABLE IF NOT EXISTS parent_consents (
+    username TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    parent_name TEXT NOT NULL,
+    method TEXT NOT NULL,
+    consent_date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    recorded_by TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    revoked_by TEXT,
+    revoked_at TEXT,
+    revoke_reason TEXT
+  );
 `);
 
 function hasColumn(table, column) {

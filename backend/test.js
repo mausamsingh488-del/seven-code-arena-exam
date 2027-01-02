@@ -41,6 +41,17 @@ async function call(url, token, body, extraHeaders = {}) {
   return { status: res.status, data };
 }
 
+async function grantParentConsent(username) {
+  const res = await call("admin/parent-consent", adminToken, {
+    username,
+    parentName: "Test Parent",
+    method: "Signed Paper Form",
+    consentDate: "2027-01-02",
+  });
+  assert.equal(res.status, 200);
+  return res;
+}
+
 async function markCameraReady(token, examId) {
   const res = await call("camera-ready", token, {
     examId,
@@ -99,6 +110,7 @@ before(async () => {
   assert.equal(stu.status, 200);
   assert.equal(stu.data.role, "student");
   studentToken = stu.data.token;
+  await grantParentConsent(studentUser);
 });
 
 after(async () => {
@@ -133,6 +145,13 @@ describe("Login aur access control", () => {
     assert.equal((await call("admin/exams", studentToken)).status, 403);
     assert.equal((await call("admin/questions?examId=1", studentToken)).status, 403);
     assert.equal((await call("admin/users", studentToken)).status, 403);
+    assert.equal((await call("admin/parent-consent", studentToken, {
+      username: studentUser,
+      parentName: "P",
+      method: "Email",
+      consentDate: "2027-01-02",
+    })).status, 403);
+    assert.equal((await call("admin/parent-consent/revoke", studentToken, { username: studentUser })).status, 403);
     assert.equal((await call("admin/camera-exempt", studentToken, { username: studentUser, examId: 1, reason: "test" })).status, 403);
     assert.equal((await call("admin/camera-exempt/revoke", studentToken, { username: studentUser, examId: 1 })).status, 403);
     assert.equal((await call("admin/reset", studentToken, { username: studentUser, examId: 1 })).status, 403);
@@ -194,6 +213,7 @@ describe("Exam save, submit aur time khatam hone par lock", () => {
 
   it("time khatam hone ke baad save band aur submit last saved answers se hota hai", async () => {
     await call("admin/users", adminToken, { username: lateUser, password: latePass });
+    await grantParentConsent(lateUser);
     const login = await call("login", "", { username: lateUser, password: latePass });
     assert.equal(login.status, 200);
 
@@ -444,6 +464,7 @@ describe("Random questions, options aur question_limit", () => {
       const u = "rnd_" + randomBytes(4).toString("hex");
       const p = randomBytes(12).toString("hex");
       await call("admin/users", adminToken, { username: u, password: p });
+      await grantParentConsent(u);
       const lg = await call("login", "", { username: u, password: p });
       assert.equal(lg.status, 200);
       tokens.push(lg.data.token);
@@ -511,6 +532,7 @@ describe("Random questions, options aur question_limit", () => {
     const fullUser = "full_" + randomBytes(4).toString("hex");
     const fullPass = randomBytes(12).toString("hex");
     await call("admin/users", adminToken, { username: fullUser, password: fullPass });
+    await grantParentConsent(fullUser);
     const fullLogin = await call("login", "", { username: fullUser, password: fullPass });
     await startWithCamera(fullLogin.data.token, examId);
     const fullQs = await call("questions?examId=" + examId, fullLogin.data.token);
@@ -526,6 +548,7 @@ describe("Single active login per student", () => {
     const u = "sng_" + randomBytes(4).toString("hex");
     const p = randomBytes(12).toString("hex");
     await call("admin/users", adminToken, { username: u, password: p });
+    await grantParentConsent(u);
 
     const created = await call("admin/exams", adminToken, {
       title: "Single Login Exam",
@@ -615,6 +638,7 @@ describe("Bug fixes regression checks", () => {
     const u = "exp_" + randomBytes(4).toString("hex");
     const p = randomBytes(12).toString("hex");
     await call("admin/users", adminToken, { username: u, password: p });
+    await grantParentConsent(u);
     const lg = await call("login", "", { username: u, password: p });
 
     const created = await call("admin/exams", adminToken, {
@@ -648,6 +672,7 @@ describe("Bug fixes regression checks", () => {
     const u = "snap_" + randomBytes(4).toString("hex");
     const p = randomBytes(12).toString("hex");
     await call("admin/users", adminToken, { username: u, password: p });
+    await grantParentConsent(u);
     const lg = await call("login", "", { username: u, password: p });
 
     const created = await call("admin/exams", adminToken, {
@@ -733,6 +758,7 @@ describe("Bug fixes regression checks", () => {
     const pass2 = randomBytes(12).toString("hex");
 
     await call("admin/users", adminToken, { username: sameName, password: pass1 });
+    await grantParentConsent(sameName);
     const lg1 = await call("login", "", { username: sameName, password: pass1 });
     await startWithCamera(lg1.data.token, 1);
     await call("event", lg1.data.token, { examId: 1, what: "Tab chhoda" });
@@ -751,8 +777,9 @@ describe("Bug fixes regression checks", () => {
     assert.equal(activeRow.logs.length, 0);
     assert.equal(activeRow.status, "shuru nahi hua");
     assert.ok(deletedRow);
-    assert.equal(deletedRow.logs.length, 1);
-    assert.equal(deletedRow.logs[0].what, "Tab chhoda");
+    assert.equal(deletedRow.logs.filter((l) => l.isViolation).length, 1);
+    assert.ok(deletedRow.logs.some((l) => l.what === "Tab chhoda"));
+    assert.ok(deletedRow.logs.some((l) => l.what.startsWith("Parent consent darj") && !l.isViolation));
   });
 });
 
@@ -764,6 +791,8 @@ describe("Camera aur face detection gate + admin chhoot", () => {
     const p2 = randomBytes(12).toString("hex");
     await call("admin/users", adminToken, { username: u1, password: p1 });
     await call("admin/users", adminToken, { username: u2, password: p2 });
+    await grantParentConsent(u1);
+    await grantParentConsent(u2);
     const t1 = (await call("login", "", { username: u1, password: p1 })).data.token;
     const t2 = (await call("login", "", { username: u2, password: p2 })).data.token;
 
@@ -829,6 +858,92 @@ describe("Camera aur face detection gate + admin chhoot", () => {
     const row2After = repAfter.students.find((s) => s.username === u2);
     assert.equal(row2After.cameraExempt, false);
     assert.ok(row2After.logs.some((l) => l.what.startsWith("Camera chhoot hatai gayi") && !l.isViolation));
+  });
+});
+
+describe("Parent consent gate aur withdraw", () => {
+  it("parent consent ke bina exam nahi khulta; darj, withdraw aur delete safe hain", async () => {
+    const u = "pc_" + randomBytes(4).toString("hex");
+    const p = randomBytes(12).toString("hex");
+    await call("admin/users", adminToken, { username: u, password: p });
+    const token = (await call("login", "", { username: u, password: p })).data.token;
+
+    const created = await call("admin/exams", adminToken, {
+      title: "Consent Gate Exam",
+      duration_minutes: 5,
+      violation_limit: 2,
+    });
+    const examId = created.data.id;
+    await call("admin/questions", adminToken, { examId, text: "Consent Q?", options: ["A", "B"], answer: "A" });
+
+    // 1. Bina consent ke /api/exams mein false aur start/questions 403
+    const list0 = (await call("exams", token)).data.find((e) => e.id === examId);
+    assert.equal(list0.parentConsentOk, false);
+    assert.equal(list0.parentConsentStatus, "missing");
+    await markCameraReady(token, examId);
+    assert.equal((await call("start", token, { examId })).status, 403);
+    assert.equal((await call("questions?examId=" + examId, token)).status, 403);
+
+    // 2. Validation checks
+    assert.equal((await call("admin/parent-consent", adminToken, {
+      username: u,
+      parentName: "A",
+      method: "Email",
+      consentDate: "2027-01-02",
+    })).status, 400);
+    assert.equal((await call("admin/parent-consent", adminToken, {
+      username: u,
+      parentName: "Suresh Sharma",
+      method: "Email",
+      consentDate: "2027-02-31",
+    })).status, 400);
+
+    // 3. Valid parent consent save -> exam start aur questions 200
+    assert.equal((await call("admin/parent-consent", adminToken, {
+      username: u,
+      parentName: "Suresh Sharma",
+      method: "Signed Paper Form",
+      consentDate: "2027-01-02",
+    })).status, 200);
+
+    const usersList = (await call("admin/users", adminToken)).data;
+    const stuMeta = usersList.find((x) => x.username === u);
+    assert.equal(stuMeta.parentConsent.parentName, "Suresh Sharma");
+    assert.equal(stuMeta.parentConsent.method, "Signed Paper Form");
+    assert.equal(stuMeta.parentConsent.consentDate, "2027-01-02");
+    assert.equal(stuMeta.parentConsent.status, "active");
+
+    const list1 = (await call("exams", token)).data.find((e) => e.id === examId);
+    assert.equal(list1.parentConsentOk, true);
+    assert.equal((await startWithCamera(token, examId)).status, 200);
+    assert.equal((await call("questions?examId=" + examId, token)).status, 200);
+
+    // 4. Consent wapas lo -> already-started attempt par bhi start/questions 403
+    assert.equal((await call("admin/parent-consent/revoke", adminToken, {
+      username: u,
+      reason: "Parent request email",
+    })).status, 200);
+
+    const list2 = (await call("exams", token)).data.find((e) => e.id === examId);
+    assert.equal(list2.parentConsentOk, false);
+    assert.equal(list2.parentConsentStatus, "revoked");
+    assert.equal((await call("start", token, { examId })).status, 403);
+    assert.equal((await call("questions?examId=" + examId, token)).status, 403);
+
+    // Non-violation logs check
+    const rep1 = (await call("admin/report?examId=1", adminToken)).data;
+    const uRow = rep1.students.find((s) => s.username === u);
+    assert.ok(uRow.logs.some((l) => l.what.startsWith("Parent consent darj") && !l.isViolation));
+    assert.ok(uRow.logs.some((l) => l.what.startsWith("Parent consent wapas") && !l.isViolation));
+
+    // 5. Student delete + same-name recreate -> purana consent inherit na ho
+    await grantParentConsent(u);
+    await call("admin/users/delete", adminToken, { username: u });
+    await call("admin/users", adminToken, { username: u, password: p });
+    const usersAfter = (await call("admin/users", adminToken)).data;
+    assert.equal(usersAfter.find((x) => x.username === u).parentConsent, null);
+    const tNew = (await call("login", "", { username: u, password: p })).data.token;
+    assert.equal((await call("start", tNew, { examId })).status, 403);
   });
 });
 

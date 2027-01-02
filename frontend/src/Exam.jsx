@@ -293,6 +293,11 @@ export default function Exam() {
                     </div>
                     <div style={{ marginTop: 6 }}>
                       <span className={statusClass(ex.status)}>{ex.status}</span>
+                      {ex.parentConsentOk === false && (
+                        <span className="badge error" style={{ marginLeft: 6 }}>
+                          {ex.parentConsentStatus === "revoked" ? "Parent consent wapas" : "Parent consent baaki"}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <button
@@ -316,8 +321,9 @@ export default function Exam() {
 
   if (!exam) {
     const isResuming = selected.status === "chal raha hai";
+    const consentOk = selected.parentConsentOk !== false;
     const cameraReady = cameraState.camera && cameraState.faceDetector && cameraCheckSynced;
-    const canStart = Boolean(screen) && (isResuming || selected.cameraExempt || cameraReady);
+    const canStart = Boolean(screen) && consentOk && (isResuming || selected.cameraExempt || cameraReady);
 
     return (
       <div className="card narrow-card">
@@ -331,9 +337,17 @@ export default function Exam() {
         </p>
         <p>
           Har student ko questions aur options random order mein milenge. Exam shuru karne se pehle{" "}
-          <strong>Entire Screen share</strong>, <strong>camera</strong> aur <strong>face detection</strong>{" "}
-          chalu hona zaroori hai.
+          <strong>Parent consent</strong>, <strong>Entire Screen share</strong>, <strong>camera</strong> aur{" "}
+          <strong>face detection</strong> zaroori hai.
         </p>
+
+        {!consentOk && (
+          <p className="msg error" style={{ marginTop: 12 }}>
+            {selected.parentConsentStatus === "revoked"
+              ? "Parent consent wapas liya ja chuka hai. Exam abhi nahi khul sakta."
+              : "Parent consent darj nahi hai. Exam shuru karne se pehle admin se parent consent jama karwayein."}
+          </p>
+        )}
 
         {selected.cameraExempt ? (
           <p className="msg success" style={{ marginTop: 12 }}>

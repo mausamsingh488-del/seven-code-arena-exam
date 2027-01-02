@@ -37,7 +37,8 @@ PROCTORING SYSTEM/
 ├── package.json                # Root scripts: build, start, test; engines: node >=24
 ├── README.md                   # Short setup, deployment (Render/Railway), backup & security guide
 ├── docs/
-│   └── DOCUMENTATION.md        # Yeh poora documentation
+│   ├── DOCUMENTATION.md        # Yeh poora documentation
+│   └── PARENT_CONSENT_FORM.md  # Hindi + English parent consent form draft aur legal checklist
 ├── backend/
 │   ├── .gitignore              # exam.db aur node_modules/ ignore
 │   ├── package.json            # Express 5.3.0 dependency, "test": "node --test test.js"
@@ -368,7 +369,9 @@ Auth header (except `/api/login`): `Authorization: Bearer <token>`
 | `POST` | `/api/admin/questions/delete` | Sirf `admin` | `{ id }` se question delete karti hai |
 | `GET` | `/api/admin/users` | Sirf `admin` | `role = 'student'` users ki username list |
 | `POST` | `/api/admin/users` | Sirf `admin` | Naya student banati hai (username `/^[a-z0-9_.-]{3,30}$/i`, password 8+ chars) |
-| `POST` | `/api/admin/users/delete` | Sirf `admin` | Student ke `tokens`, `attempts`, aur `users` rows delete karti hai (`logs` reh jate hain) |
+| `POST` | `/api/admin/users/delete` | Sirf `admin` | Student ke `tokens`, `attempts`, `camera_checks`, `camera_exemptions`, `parent_consents` aur `users` rows delete karti hai (`logs` safe rehte hain) |
+| `POST` | `/api/admin/parent-consent` | Sirf `admin` | Student ka parent consent (`parentName`, `method`, `consentDate`) save karti hai (non-violation log) |
+| `POST` | `/api/admin/parent-consent/revoke` | Sirf `admin` | Parent consent wapas leti hai (`reason` optional, non-violation log) — exam start/questions turant `403` |
 
 *(Note: Agar `examId` omit ho to student/admin routes `defaultExamId` par fallback karte hain. Non-API static files `frontend/dist` se `express.static(...)` ke through serve hoti hain.)*
 
@@ -413,7 +416,7 @@ node create-user.js <student-name> <strong-password> student
 npm test        # root se -> cd backend && npm test -> node --test test.js
 ```
 
-`backend/test.js` ke 8 suites (**22 tests**) cover karte hain: login/lockout (`username + IP`), logout token DB delete, single active login + `"Doosri jagah se login"` log, 401/403, pre-exam camera/face gate + admin chhoot (`camera_exemptions`), `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen `question_snapshot`, server auto-scoring on expiry, multiple exams, `violation_limit = 0` counting + auto-submit off, 4s dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
+`backend/test.js` ke 9 suites (**23 tests**) cover karte hain: login/lockout (`username + IP`), logout token DB delete, single active login + `"Doosri jagah se login"` log, 401/403, parent consent gate/withdraw/delete, pre-exam camera/face gate + admin chhoot (`camera_exemptions`), `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen `question_snapshot`, server auto-scoring on expiry, multiple exams, `violation_limit = 0` counting + auto-submit off, 4s dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
 
 Test apna temporary `DB_PATH` (`os.tmpdir()`), random port (`5055–5454`), aur random passwords use karta hai — asli `exam.db` ko touch nahi karta.
 

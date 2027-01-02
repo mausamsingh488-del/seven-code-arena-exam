@@ -31,7 +31,12 @@ function cleanupExpiredFails(now = Date.now()) {
 }
 
 const NON_VIOLATIONS = new Set(["Wapas aaya", "Fullscreen on", "Chehra wapas theek"]);
-const NON_VIOLATION_PREFIXES = ["Camera chhoot di gayi", "Camera chhoot hatai gayi"];
+const NON_VIOLATION_PREFIXES = [
+  "Camera chhoot di gayi",
+  "Camera chhoot hatai gayi",
+  "Parent consent darj",
+  "Parent consent wapas",
+];
 const isViolation = (what) => {
   const clean = String(what || "").trim();
   if (!clean || NON_VIOLATIONS.has(clean)) return false;
@@ -76,6 +81,28 @@ const getAttempt = (name, examId) =>
   db.prepare("SELECT * FROM attempts WHERE username = ? AND exam_id = ?").get(name, Number(examId));
 const getCameraExemption = (name, examId) =>
   db.prepare("SELECT * FROM camera_exemptions WHERE username = ? AND exam_id = ?").get(name, Number(examId));
+const getParentConsentRow = (name) =>
+  db.prepare("SELECT * FROM parent_consents WHERE username = ?").get(name);
+function getParentConsentInfo(user) {
+  if (!user) return { ok: false, status: "missing", record: null };
+  if (user.role === "admin") return { ok: true, status: "active", record: null };
+  const row = getParentConsentRow(user.username);
+  if (!row || (user.user_id && row.user_id !== user.user_id)) {
+    return { ok: false, status: "missing", record: null };
+  }
+  return {
+    ok: row.status === "active",
+    status: row.status === "active" ? "active" : "revoked",
+    record: row,
+  };
+}
+function isValidIsoDate(value) {
+  const s = String(value || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
 const getCameraCheck = (name, examId) =>
   db.prepare("SELECT * FROM camera_checks WHERE username = ? AND exam_id = ?").get(name, Number(examId));
 const hasValidCameraCheck = (name, examId) => {
@@ -267,6 +294,7 @@ app.post("/api/logout", (req, res) => {
 // ---- student exams ----
 app.get("/api/exams", (req, res) => {
   finalizeAllExpiredAttempts();
+  const consent = getParentConsentInfo(req.user);
   const exams = db.prepare("SELECT * FROM exams WHERE active = 1 ORDER BY id").all();
   const list = exams.map((ex) => {
     const bankCount = db.prepare("SELECT COUNT(*) as c FROM questions WHERE exam_id = ?").get(ex.id).c;
@@ -283,6 +311,8 @@ app.get("/api/exams", (req, res) => {
       questionCount: effectiveCount,
       cameraExempt: Boolean(exemption),
       cameraExemptReason: exemption?.reason || null,
+      parentConsentOk: consent.ok,
+      parentConsentStatus: consent.status,
       status: getAttemptStatus(attempt),
       score: attempt ? attempt.score : null,
       total: effectiveCount,
@@ -319,6 +349,14 @@ app.get("/api/questions", (req, res) => {
   if (!exam) return res.status(404).json({ error: "Exam nahi mila" });
   const attempt = finalizeAttemptIfExpired(getAttempt(req.user.username, examId));
   if (req.user.role !== "admin") {
+    const consent = getParentConsentInfo(req.user);
+    if (!consent.ok) {
+      return res.status(403).json({
+        error: consent.status === "revoked"
+          ? "Parent consent wapas liya gaya hai. Exam abhi nahi khul sakta."
+          : "Parent consent zaroori hai. Admin se parent consent darj karwayein.",
+      });
+    }
     if (!exam.active && !attempt) {
       return res.status(403).json({ error: "Yeh exam band hai" });
     }
@@ -335,6 +373,17 @@ app.post("/api/start", (req, res) => {
   const examId = Number(req.body?.examId || defaultExamId);
   const exam = getExam(examId);
   if (!exam) return res.status(404).json({ error: "Exam nahi mila" });
+
+  if (req.user.role !== "admin") {
+    const consent = getParentConsentInfo(req.user);
+    if (!consent.ok) {
+      return res.status(403).json({
+        error: consent.status === "revoked"
+          ? "Parent consent wapas liya gaya hai. Exam abhi nahi khul sakta."
+          : "Parent consent zaroori hai. Admin se parent consent darj karwayein.",
+      });
+    }
+  }
 
   let a = finalizeAttemptIfExpired(getAttempt(name, examId));
   if (!a) {
@@ -674,7 +723,83 @@ app.post("/api/admin/questions/delete", (req, res) => {
 
 // ---- admin se students ----
 app.get("/api/admin/users", (req, res) => {
-  res.json(db.prepare("SELECT username FROM users WHERE role = 'student'").all());
+  const students = db.prepare("SELECT username, role, user_id FROM users WHERE role = 'student' ORDER BY username").all();
+  const consents = db.prepare("SELECT * FROM parent_consents").all();
+  const consentMap = new Map(consents.map((c) => [c.username, c]));
+  res.json(students.map((s) => {
+    const c = consentMap.get(s.username);
+    const valid = c && c.user_id === s.user_id ? c : null;
+    return {
+      username: s.username,
+      parentConsent: valid
+        ? {
+            parentName: valid.parent_name,
+            method: valid.method,
+            consentDate: valid.consent_date,
+            status: valid.status,
+            recordedBy: valid.recorded_by,
+            recordedAt: valid.recorded_at,
+            revokedBy: valid.revoked_by,
+            revokedAt: valid.revoked_at,
+            revokeReason: valid.revoke_reason,
+          }
+        : null,
+    };
+  }));
+});
+
+app.post("/api/admin/parent-consent", (req, res) => {
+  const username = String(req.body?.username || "").trim();
+  const parentName = String(req.body?.parentName || "").trim();
+  const method = String(req.body?.method || "").trim();
+  const consentDate = String(req.body?.consentDate || "").trim();
+
+  const user = db.prepare("SELECT username, role, user_id FROM users WHERE username = ?").get(username);
+  if (!user || user.role !== "student") return res.status(404).json({ error: "Student nahi mila" });
+  if (parentName.length < 2 || parentName.length > 100) {
+    return res.status(400).json({ error: "Parent/Guardian ka sahi naam likho (2-100 akshar)" });
+  }
+  if (method.length < 2 || method.length > 60) {
+    return res.status(400).json({ error: "Consent ka tareeka chuno ya likho" });
+  }
+  if (!isValidIsoDate(consentDate)) {
+    return res.status(400).json({ error: "Sahi tareekh chuno (YYYY-MM-DD)" });
+  }
+
+  const nowText = formatIST();
+  db.prepare(`
+    INSERT OR REPLACE INTO parent_consents
+      (username, user_id, parent_name, method, consent_date, status, recorded_by, recorded_at, revoked_by, revoked_at, revoke_reason)
+    VALUES (?, ?, ?, ?, ?, 'active', ?, ?, NULL, NULL, NULL)
+  `).run(username, user.user_id, parentName, method, consentDate, req.user.username, nowText);
+
+  db.prepare("INSERT INTO logs (username, exam_id, what, time, user_id) VALUES (?, ?, ?, ?, ?)")
+    .run(username, defaultExamId, `Parent consent darj (${parentName}, ${method}, ${consentDate})`, nowText, user.user_id);
+  res.json({ done: true });
+});
+
+app.post("/api/admin/parent-consent/revoke", (req, res) => {
+  const username = String(req.body?.username || "").trim();
+  const reason = String(req.body?.reason || "Parent dwara wapas liya gaya").trim().slice(0, 300) || "Parent dwara wapas liya gaya";
+
+  const user = db.prepare("SELECT username, role, user_id FROM users WHERE username = ?").get(username);
+  if (!user || user.role !== "student") return res.status(404).json({ error: "Student nahi mila" });
+
+  const existing = getParentConsentRow(username);
+  if (!existing || existing.user_id !== user.user_id) {
+    return res.status(404).json({ error: "Is student ka parent consent record nahi mila" });
+  }
+
+  const nowText = formatIST();
+  db.prepare(`
+    UPDATE parent_consents
+    SET status = 'revoked', revoked_by = ?, revoked_at = ?, revoke_reason = ?
+    WHERE username = ?
+  `).run(req.user.username, nowText, reason, username);
+
+  db.prepare("INSERT INTO logs (username, exam_id, what, time, user_id) VALUES (?, ?, ?, ?, ?)")
+    .run(username, defaultExamId, `Parent consent wapas liya gaya (${reason})`, nowText, user.user_id);
+  res.json({ done: true });
 });
 
 app.post("/api/admin/users", (req, res) => {
@@ -697,7 +822,7 @@ app.post("/api/admin/users/delete", (req, res) => {
   const name = String(req.body?.username || "");
   const user = db.prepare("SELECT role FROM users WHERE username = ?").get(name);
   if (user?.role !== "student") return res.status(400).json({ error: "Student nahi mila" });
-  for (const table of ["tokens", "attempts", "camera_checks", "camera_exemptions", "users"]) {
+  for (const table of ["tokens", "attempts", "camera_checks", "camera_exemptions", "parent_consents", "users"]) {
     db.prepare(`DELETE FROM ${table} WHERE username = ?`).run(name);
   }
   res.json({ done: true });

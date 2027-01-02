@@ -7,7 +7,8 @@ Online exam aur proctoring system jisme student ke browser mein camera/face dete
 ### Main Features
 
 - Role-based login (`admin` / `student`) with 5-attempt lockout (5 min, per `username + IP`), server-side `POST /api/logout`, aur student ke liye single active login (`"Doosri jagah se login"` log)
-- Consent screen, server-side timer (time khatam hone par saved answers se automatic score), auto-save, question palette & mark for review
+- Consent screen + **Parent consent record** (parent ka naam, tareeka, tareekh aur wapas lene ka option — bina active consent ke exam nahi khulta; bilingual draft: [docs/PARENT_CONSENT_FORM.md](docs/PARENT_CONSENT_FORM.md))
+- Server-side timer (time khatam hone par saved answers se automatic score), auto-save, question palette & mark for review
 - Har student ko questions aur options random order mein + attempt start par frozen question snapshot
 - Screen share (`Entire Screen`) + browser-only MediaPipe camera & face detection check (exam start se pehle zaroori; admin wajah likh kar chhoot de sakta hai)
 - Multiple exams: title, duration (minutes), violation limit (`0` = auto-submit band, par violations count hote hain), question limit (`0` = saare sawaal), chalu/band toggle
@@ -97,7 +98,7 @@ Server startup par agar `ADMIN_USER` aur `ADMIN_PASS` set hon, to `db.js` automa
 npm test
 ```
 
-- `backend/test.js` built-in `node:test` use karta hai (koi extra library nahi) — **22 automated tests** (8 suites) cover karte hain: login/lockout (`username + IP`), logout token delete, single active login, 401/403, camera/face gate + admin chhoot, `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen question snapshot, save/submit/late auto-scoring, multiple exams, violation limit (`0` par counting ON, auto-submit OFF), dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
+- `backend/test.js` built-in `node:test` use karta hai (koi extra library nahi) — **23 automated tests** (9 suites) cover karte hain: login/lockout (`username + IP`), logout token delete, single active login, 401/403, parent consent gate/withdraw/delete, camera/face gate + admin chhoot, `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen question snapshot, save/submit/late auto-scoring, multiple exams, violation limit (`0` par counting ON, auto-submit OFF), dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
 - Test apna alag temporary `DB_PATH` (`os.tmpdir()`), alag port aur random passwords use karta hai.
 - Asli `backend/exam.db` ko **bilkul touch nahi karta**, aur kaam khatam hone par temporary folder delete kar deta hai.
 
