@@ -499,6 +499,95 @@ describe("Random questions, options aur question_limit", () => {
   });
 });
 
+describe("Single active login per student", () => {
+  it("naya login purana token band karta hai, attempt aur saved answers bachte hain, report mein log aata hai", async () => {
+    const u = "sng_" + randomBytes(4).toString("hex");
+    const p = randomBytes(12).toString("hex");
+    await call("admin/users", adminToken, { username: u, password: p });
+
+    const created = await call("admin/exams", adminToken, {
+      title: "Single Login Exam",
+      duration_minutes: 10,
+      violation_limit: 5,
+    });
+    const examId = created.data.id;
+    await call("admin/questions", adminToken, {
+      examId,
+      text: "1 + 1 = ?",
+      options: ["1", "2", "3"],
+      answer: "2",
+    });
+
+    // Pehla login -> exam start + answer save
+    const login1 = await call("login", "", { username: u, password: p });
+    assert.equal(login1.status, 200);
+    const token1 = login1.data.token;
+
+    const start1 = await call("start", token1, { examId });
+    assert.equal(start1.status, 200);
+    const qs1 = await call("questions?examId=" + examId, token1);
+    const savedAnswers = { [qs1.data[0].id]: "2" };
+    assert.equal((await call("save", token1, { examId, answers: savedAnswers })).status, 200);
+
+    // Doosra login -> token1 band, token2 active, attempt + saved answers safe
+    const login2 = await call("login", "", { username: u, password: p });
+    assert.equal(login2.status, 200);
+    const token2 = login2.data.token;
+
+    assert.equal((await call("exams", token1)).status, 401);
+    assert.equal((await call("questions?examId=" + examId, token1)).status, 401);
+    assert.equal((await call("save", token1, { examId, answers: {} })).status, 401);
+
+    const resume = await call("start", token2, { examId });
+    assert.equal(resume.status, 200);
+    assert.equal(resume.data.result, null);
+    assert.deepEqual(resume.data.answers, savedAnswers);
+    const qs2 = await call("questions?examId=" + examId, token2);
+    assert.deepEqual(qs2.data, qs1.data);
+
+    // Report mein "Doosri jagah se login" log hona chahiye (attempt auto-submit nahi)
+    const rep = await call("admin/report?examId=" + examId, adminToken);
+    const stuRow = rep.data.students.find((s) => s.username === u);
+    assert.equal(stuRow.status, "chal raha hai");
+    const loginLogs = stuRow.logs.filter((l) => l.what === "Doosri jagah se login");
+    assert.equal(loginLogs.length, 1);
+    assert.equal(loginLogs[0].isViolation, true);
+
+    // Normal logout ke baad naya login -> extra "Doosri jagah se login" log nahi aana chahiye
+    assert.equal((await call("logout", token2, {})).status, 200);
+    assert.equal((await call("exams", token2)).status, 401);
+    const login3 = await call("login", "", { username: u, password: p });
+    assert.equal(login3.status, 200);
+    const repAfterLogout = await call("admin/report?examId=" + examId, adminToken);
+    const stuRowAfter = repAfterLogout.data.students.find((s) => s.username === u);
+    assert.equal(stuRowAfter.logs.filter((l) => l.what === "Doosri jagah se login").length, 1);
+
+    // Admin ke multiple logins ek saath chal sakte hain
+    const adminLogin2 = await call("login", "", { username: adminUser, password: adminPass });
+    assert.equal(adminLogin2.status, 200);
+    assert.equal((await call("admin/exams", adminToken)).status, 200);
+    assert.equal((await call("admin/exams", adminLogin2.data.token)).status, 200);
+  });
+
+  it("bina active attempt ke doosra login default exam report mein log hota hai", async () => {
+    const u = "idle_" + randomBytes(4).toString("hex");
+    const p = randomBytes(12).toString("hex");
+    await call("admin/users", adminToken, { username: u, password: p });
+
+    const l1 = await call("login", "", { username: u, password: p });
+    assert.equal(l1.status, 200);
+    const l2 = await call("login", "", { username: u, password: p });
+    assert.equal(l2.status, 200);
+
+    assert.equal((await call("exams", l1.data.token)).status, 401);
+    assert.equal((await call("exams", l2.data.token)).status, 200);
+
+    const rep = await call("admin/report?examId=1", adminToken);
+    const stuRow = rep.data.students.find((s) => s.username === u);
+    assert.ok(stuRow.logs.some((l) => l.what === "Doosri jagah se login"));
+  });
+});
+
 describe("Database migration (idempotent)", () => {
   it("purani schema ko do baar migrate karne par bhi data safe rehta hai", () => {
     const legacy = new DatabaseSync(legacyDbPath);

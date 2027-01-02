@@ -143,6 +143,30 @@ app.post("/api/login", (req, res) => {
   }
 
   fails.delete(username);
+
+  if (user.role === "student") {
+    const now = Date.now();
+    const hadActiveLogin = db
+      .prepare("SELECT COUNT(*) as c FROM tokens WHERE username = ? AND expires > ?")
+      .get(user.username, now).c > 0;
+    // Purana token band karo (attempt aur saved answers safe rehte hain)
+    db.prepare("DELETE FROM tokens WHERE username = ?").run(user.username);
+
+    if (hadActiveLogin) {
+      const activeAttempts = db
+        .prepare("SELECT exam_id FROM attempts WHERE username = ? AND score IS NULL")
+        .all(user.username);
+      const targetExamIds = activeAttempts.length > 0
+        ? activeAttempts.map((a) => a.exam_id)
+        : [defaultExamId];
+      const insertLog = db.prepare("INSERT INTO logs (username, exam_id, what, time) VALUES (?, ?, ?, ?)");
+      const logTime = formatIST(now);
+      for (const eid of targetExamIds) {
+        insertLog.run(user.username, eid, "Doosri jagah se login", logTime);
+      }
+    }
+  }
+
   const token = randomUUID();
   db.prepare("INSERT INTO tokens VALUES (?, ?, ?)")
     .run(token, user.username, Date.now() + 8 * 60 * 60 * 1000);
@@ -151,11 +175,17 @@ app.post("/api/login", (req, res) => {
 
 app.use("/api", (req, res, next) => {
   const token = (req.headers.authorization || "").replace("Bearer ", "");
+  req.token = token;
   req.user = db.prepare(`SELECT users.username, users.role FROM tokens
     JOIN users ON users.username = tokens.username
     WHERE token = ? AND expires > ?`).get(token, Date.now());
   if (!req.user) return res.status(401).json({ error: "Pehle login karo" });
   next();
+});
+
+app.post("/api/logout", (req, res) => {
+  db.prepare("DELETE FROM tokens WHERE token = ?").run(req.token);
+  res.json({ done: true });
 });
 
 // ---- student exams ----

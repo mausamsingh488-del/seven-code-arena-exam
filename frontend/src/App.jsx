@@ -22,7 +22,12 @@ export default function App() {
     }
   }
 
-  function logout() {
+  async function logout() {
+    try {
+      await api("logout", {});
+    } catch {
+      // token pehle se band ho to bhi local logout karo
+    }
     sessionStorage.clear();
     location.reload();
   }
