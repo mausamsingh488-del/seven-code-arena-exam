@@ -277,6 +277,14 @@ describe("Multiple exams aur violation limit", () => {
     assert.equal(burst.data.violations, 1);
     assert.equal(burst.data.autoSubmitted, false);
 
+    // Report mein violations ki ginti auto-submit counter (1) ke barabar ho, logs dono rahein
+    const repMid = await call("admin/report?examId=" + examId, adminToken);
+    const rowMid = repMid.data.students.find((s) => s.username === studentUser);
+    assert.equal(rowMid.violations, 1);
+    assert.equal(rowMid.attemptViolations, 1);
+    assert.equal(rowMid.totalViolationLogs, 2);
+    assert.equal(repMid.data.events.length, 5);
+
     // Cooldown ke baad 2nd violation par auto-submit
     await new Promise((r) => setTimeout(r, 4200));
     const v2 = await call("event", studentToken, { examId, what: "Chehra nahi dikha" });
@@ -284,18 +292,20 @@ describe("Multiple exams aur violation limit", () => {
     assert.equal(v2.data.result.score, 1);
     assert.equal(v2.data.result.total, 1);
 
-    // Admin report mein auto-submit aur attemptViolations dikhne chahiye
+    // Admin report mein auto-submit aur violations === attemptViolations === 2 dikhne chahiye
     const rep = await call("admin/report?examId=" + examId, adminToken);
     const stuRow = rep.data.students.find((s) => s.username === studentUser);
     assert.equal(stuRow.status, "auto-submit");
     assert.equal(stuRow.autoSubmitted, true);
+    assert.equal(stuRow.violations, 2);
     assert.equal(stuRow.attemptViolations, 2);
 
-    // Reset se attempt aur ginti 0 honi chahiye, par purane logs safe aur exam 1 safe
+    // Reset se attempt aur violations ginti 0 honi chahiye, par purane logs safe aur exam 1 safe
     await call("admin/reset", adminToken, { username: studentUser, examId });
     const repAfter = await call("admin/report?examId=" + examId, adminToken);
     const rowAfter = repAfter.data.students.find((s) => s.username === studentUser);
     assert.equal(rowAfter.status, "shuru nahi hua");
+    assert.equal(rowAfter.violations, 0);
     assert.equal(rowAfter.attemptViolations, 0);
     assert.equal(repAfter.data.events.length, 6);
 
@@ -304,7 +314,7 @@ describe("Multiple exams aur violation limit", () => {
     assert.equal(rowExam1.status, "submit ho gaya");
   });
 
-  it("violation_limit = 0 par auto-submit band rehta hai", async () => {
+  it("violation_limit = 0 par auto-submit band rehta hai aur report violations 0 dikhata hai", async () => {
     const created = await call("admin/exams", adminToken, {
       title: "Practice Exam",
       duration_minutes: 5,
@@ -316,6 +326,29 @@ describe("Multiple exams aur violation limit", () => {
     assert.equal(ev.data.counted, false);
     assert.equal(ev.data.autoSubmitted, false);
     assert.equal(ev.data.limit, 0);
+
+    const rep = await call("admin/report?examId=" + examId, adminToken);
+    const stuRow = rep.data.students.find((s) => s.username === studentUser);
+    assert.equal(stuRow.violations, 0);
+    assert.equal(rep.data.events.length, 1);
+  });
+
+  it("logs ka time Asia/Kolkata (IST) mein save aur format hota hai", async () => {
+    const istPattern = /^\d{2}\/\d{2}\/\d{4}, \d{2}:\d{2}:\d{2} (am|pm) IST$/i;
+    await call("event", studentToken, { examId: 1, what: "Tab chhoda" });
+
+    // Purana UTC ISO log directly DB mein daalo -> report usse IST (+05:30) mein dikhaye
+    const testDb = new DatabaseSync(dbPath);
+    testDb.prepare("INSERT INTO logs (username, exam_id, what, time) VALUES (?, 1, ?, ?)")
+      .run(studentUser, "Fullscreen band", "2027-01-02T00:00:00.000Z");
+    testDb.close();
+
+    const rep = await call("admin/report?examId=1", adminToken);
+    const freshLog = rep.data.events.find((e) => e.what === "Tab chhoda");
+    const utcLog = rep.data.events.find((e) => e.what === "Fullscreen band");
+
+    assert.match(freshLog.time, istPattern);
+    assert.equal(utcLog.time, "02/01/2027, 05:30:00 am IST");
   });
 
   it("question add aur delete per exam kaam karta hai", async () => {

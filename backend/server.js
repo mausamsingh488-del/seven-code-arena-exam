@@ -17,6 +17,23 @@ const isViolation = (what) => {
   return clean.length > 0 && !NON_VIOLATIONS.has(clean);
 };
 
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T/;
+function formatIST(value = Date.now()) {
+  if (typeof value === "string" && !ISO_TIME.test(value)) return value;
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value ?? "");
+  return date.toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  }) + " IST";
+}
+
 const getExam = (id) => db.prepare("SELECT * FROM exams WHERE id = ?").get(Number(id));
 
 const addQuestion = (examId, text, options, answer) =>
@@ -184,7 +201,7 @@ app.post("/api/event", (req, res) => {
 
   const what = String(req.body?.what || "").trim();
   db.prepare("INSERT INTO logs (username, exam_id, what, time) VALUES (?, ?, ?, ?)")
-    .run(req.user.username, examId, what, new Date().toLocaleString());
+    .run(req.user.username, examId, what, formatIST());
 
   const a = getAttempt(req.user.username, examId);
   const limit = Number(exam.violation_limit || 0);
@@ -295,7 +312,7 @@ app.get("/api/admin/report", (req, res) => {
   const attemptMap = new Map(attempts.map((a) => [a.username, a]));
   const eventsByUser = new Map();
   const events = rawEvents.map((e) => {
-    const item = { ...e, isViolation: isViolation(e.what) };
+    const item = { ...e, time: formatIST(e.time), isViolation: isViolation(e.what) };
     if (!eventsByUser.has(e.username)) eventsByUser.set(e.username, []);
     eventsByUser.get(e.username).push(item);
     return item;
@@ -310,13 +327,16 @@ app.get("/api/admin/report", (req, res) => {
   const students = [...names].map((username) => {
     const attempt = attemptMap.get(username);
     const userLogs = eventsByUser.get(username) || [];
-    const violations = userLogs.filter((e) => e.isViolation).length;
+    const attemptViolations = attempt ? (attempt.violation_count || 0) : 0;
+    const totalViolationLogs = userLogs.filter((e) => e.isViolation).length;
     return {
       username,
       score: attempt ? attempt.score : null,
       total: totalQuestions,
-      violations,
-      attemptViolations: attempt ? (attempt.violation_count || 0) : 0,
+      // Report aur CSV mein wahi ginti jo auto-submit ke liye use hoti hai
+      violations: attemptViolations,
+      attemptViolations,
+      totalViolationLogs,
       autoSubmitted: Boolean(attempt?.auto_submitted),
       status: getAttemptStatus(attempt),
       logs: userLogs,

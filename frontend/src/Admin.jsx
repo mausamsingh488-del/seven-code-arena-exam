@@ -12,7 +12,7 @@ function csvCell(value) {
 }
 
 function downloadCsv(rows, examTitle) {
-  const header = ["Exam", "Naam", "Score", "Total", "Violations", "Attempt Violations", "Status", "Logs"];
+  const header = ["Exam", "Naam", "Score", "Total", "Violations", "Status", "Logs"];
   const lines = [
     header.map(csvCell).join(","),
     ...rows.map((s) => {
@@ -20,7 +20,7 @@ function downloadCsv(rows, examTitle) {
       const logText = (s.logs || [])
         .map((l) => `${l.time}: ${l.what}${l.isViolation ? " [violation]" : ""}`)
         .join(" | ");
-      return [examTitle, s.username, scoreText, s.total, s.violations, s.attemptViolations ?? 0, s.status, logText]
+      return [examTitle, s.username, scoreText, s.total, s.violations, s.status, logText]
         .map(csvCell)
         .join(",");
     }),
@@ -270,7 +270,7 @@ export default function Admin() {
           </div>
 
           <p className="subtle" style={{ marginTop: 8 }}>
-            Row par click karke logs dekho. Limit: {currentExam?.violation_limit === 0 ? "Band" : currentExam?.violation_limit ?? 5}. Reset se attempt ginti 0 hoti hai, purane logs safe rehte hain.
+            Row par click karke logs dekho (time India time IST mein). Violations ki ginti wahi hai jo auto-submit ke liye use hoti hai. Reset se ginti 0 hoti hai, purane logs safe rehte hain.
           </p>
 
           {reportRows.length === 0 ? (
@@ -306,7 +306,7 @@ export default function Admin() {
                       </div>
                       <div className="report-cell">
                         <span className={s.violations > 0 ? "badge error" : "badge success"}>
-                          {s.violations} log{currentExam?.violation_limit > 0 && s.status !== "shuru nahi hua" ? ` • attempt: ${s.attemptViolations}/${currentExam.violation_limit}` : ""}
+                          {s.violations}{currentExam?.violation_limit > 0 ? ` / ${currentExam.violation_limit}` : ""} violation{s.violations === 1 ? "" : "s"}
                         </span>
                       </div>
                       <div className="report-cell actions">
