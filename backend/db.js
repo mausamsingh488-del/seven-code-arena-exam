@@ -3,8 +3,13 @@ const { scryptSync, randomUUID } = require("node:crypto");
 
 const db = new DatabaseSync(process.env.DB_PATH || "exam.db");
 db.exec(`
-  CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, salt TEXT, hash TEXT, role TEXT, user_id TEXT);
+  CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, salt TEXT, hash TEXT, role TEXT, user_id TEXT, batch_id INTEGER);
   CREATE TABLE IF NOT EXISTS tokens (token TEXT PRIMARY KEY, username TEXT, expires INTEGER);
+  CREATE TABLE IF NOT EXISTS batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS attempts (username TEXT PRIMARY KEY, ends INTEGER, score INTEGER, answers TEXT);
   CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY, username TEXT, what TEXT, time TEXT, user_id TEXT);
   CREATE TABLE IF NOT EXISTS questions (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, options TEXT, answer TEXT);
@@ -119,6 +124,9 @@ function migrate() {
     if (!hasColumn("exams", "question_limit")) {
       db.exec("ALTER TABLE exams ADD COLUMN question_limit INTEGER NOT NULL DEFAULT 0");
     }
+    if (!hasColumn("exams", "batch_id")) {
+      db.exec("ALTER TABLE exams ADD COLUMN batch_id INTEGER");
+    }
 
     if (!hasColumn("questions", "exam_id")) {
       db.exec("ALTER TABLE questions ADD COLUMN exam_id INTEGER");
@@ -127,6 +135,9 @@ function migrate() {
 
     if (!hasColumn("users", "user_id")) {
       db.exec("ALTER TABLE users ADD COLUMN user_id TEXT");
+    }
+    if (!hasColumn("users", "batch_id")) {
+      db.exec("ALTER TABLE users ADD COLUMN batch_id INTEGER");
     }
     const usersWithoutId = db.prepare("SELECT username FROM users WHERE user_id IS NULL OR user_id = ''").all();
     const setUserId = db.prepare("UPDATE users SET user_id = ? WHERE username = ?");
@@ -224,11 +235,12 @@ const hashPassword = (password, salt) => scryptSync(password, salt, 32).toString
 // server ki settings se users banao (password code mein nahi likhte)
 function seedUser(username, password, role) {
   if (!username || !password) return;
-  const existing = db.prepare("SELECT user_id FROM users WHERE username = ?").get(username);
+  const existing = db.prepare("SELECT user_id, batch_id FROM users WHERE username = ?").get(username);
   const userId = existing?.user_id || randomUUID();
+  const batchId = existing?.batch_id ?? null;
   const salt = randomUUID();
-  db.prepare("INSERT OR REPLACE INTO users (username, salt, hash, role, user_id) VALUES (?, ?, ?, ?, ?)")
-    .run(username, salt, hashPassword(password, salt), role, userId);
+  db.prepare("INSERT OR REPLACE INTO users (username, salt, hash, role, user_id, batch_id) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(username, salt, hashPassword(password, salt), role, userId, batchId);
 }
 seedUser(process.env.ADMIN_USER, process.env.ADMIN_PASS, "admin");
 seedUser(process.env.DEMO_USER, process.env.DEMO_PASS, "student");

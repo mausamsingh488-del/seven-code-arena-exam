@@ -1162,6 +1162,135 @@ describe("Face verification (@vladmandic/human), liveness, review aur privacy", 
   });
 });
 
+describe("Batches, question edit, CSV import aur password reset", () => {
+  it("exam sirf chune hue batch ko dikhta hai, aur batch delete protection kaam karta hai", async () => {
+    const bA = await call("admin/batches", adminToken, { name: "Class 10-A" });
+    const bB = await call("admin/batches", adminToken, { name: "Class 10-B" });
+    assert.equal(bA.status, 200);
+    assert.equal(bB.status, 200);
+    assert.equal((await call("admin/batches", adminToken, { name: "class 10-a" })).status, 400);
+    assert.equal((await call("admin/batches", studentToken, { name: "Hack" })).status, 403);
+
+    const uA = "bA_" + randomBytes(3).toString("hex");
+    const uB = "bB_" + randomBytes(3).toString("hex");
+    const p = randomBytes(12).toString("hex");
+    await call("admin/users", adminToken, { username: uA, password: p, batch_id: bA.data.id });
+    await call("admin/users", adminToken, { username: uB, password: p, batch_id: bB.data.id });
+    await grantParentConsent(uA);
+    await grantParentConsent(uB);
+
+    const tA = (await call("login", "", { username: uA, password: p })).data.token;
+    const tB = (await call("login", "", { username: uB, password: p })).data.token;
+
+    const ex = await call("admin/exams", adminToken, {
+      title: "Batch A Only Exam",
+      duration_minutes: 10,
+      violation_limit: 5,
+      batch_id: bA.data.id,
+    });
+    assert.equal(ex.status, 200);
+    const examId = ex.data.id;
+    await call("admin/questions", adminToken, { examId, text: "BA Q?", options: ["X", "Y"], answer: "X" });
+
+    // Batch A student ko dikhe aur start ho
+    assert.ok((await call("exams", tA)).data.some((e) => e.id === examId && e.batchName === "Class 10-A"));
+    // Batch B student ko na dikhe aur start/questions/challenge 403
+    assert.ok(!(await call("exams", tB)).data.some((e) => e.id === examId));
+    assert.equal((await call("start", tB, { examId })).status, 403);
+    assert.equal((await call("questions?examId=" + examId, tB)).status, 403);
+    assert.equal((await call("face/challenge", tB, { examId })).status, 403);
+
+    // Report mein sirf Batch A student default list mein aaye
+    const rep = (await call("admin/report?examId=" + examId, adminToken)).data;
+    assert.ok(rep.students.some((s) => s.username === uA));
+    assert.ok(!rep.students.some((s) => s.username === uB));
+
+    // Exam juda hone par batch delete 400
+    assert.equal((await call("admin/batches/delete", adminToken, { id: bA.data.id })).status, 400);
+
+    // Batch A student start kar sakta hai
+    assert.equal((await startWithCamera(tA, examId)).status, 200);
+
+    // Exam ko Sabhi batches par shift karo -> ab Batch B delete aur Batch A delete safe
+    assert.equal((await call("admin/exams/update", adminToken, { id: examId, batch_id: null })).status, 200);
+    assert.equal((await call("admin/batches/delete", adminToken, { id: bA.data.id })).status, 200);
+    const usersAfter = (await call("admin/users", adminToken)).data;
+    assert.equal(usersAfter.find((x) => x.username === uA).batch_id, null);
+  });
+
+  it("sawaal edit validation aur naye attempts par updated question deta hai", async () => {
+    const ex = await call("admin/exams", adminToken, {
+      title: "Question Edit Exam",
+      duration_minutes: 5,
+      violation_limit: 5,
+    });
+    const examId = ex.data.id;
+    await call("admin/questions", adminToken, { examId, text: "Old Q", options: ["1", "2"], answer: "1" });
+    const q = (await call("admin/questions?examId=" + examId, adminToken)).data[0];
+
+    assert.equal((await call("admin/questions/update", adminToken, {
+      id: q.id,
+      text: "Bad Q",
+      options: ["1", "1"],
+      answer: "1",
+    })).status, 400);
+    assert.equal((await call("admin/questions/update", adminToken, {
+      id: q.id,
+      text: "New Q",
+      options: ["10", "20", "30"],
+      answer: "30",
+    })).status, 200);
+
+    const updated = (await call("admin/questions?examId=" + examId, adminToken)).data[0];
+    assert.equal(updated.text, "New Q");
+    assert.deepEqual(updated.options, ["10", "20", "30"]);
+    assert.equal(updated.answer, "30");
+  });
+
+  it("CSV se students import auto-batch aur row error reporting ke saath chalta hai", async () => {
+    const s1 = "csv1_" + randomBytes(3).toString("hex");
+    const s2 = "csv2_" + randomBytes(3).toString("hex");
+    const bName = "CSV_Batch_" + randomBytes(2).toString("hex");
+    const csv = `\uFEFFusername,password,batch\n${s1},Pass12345,${bName}\n${s2},Pass67890,${bName}\nbad name,Pass12345,${bName}\n${s1},Pass99999,${bName}\nshortp,123,${bName}`;
+
+    const res = await call("admin/users/import", adminToken, { csv });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.imported, 2);
+    assert.equal(res.data.skipped, 3);
+    assert.deepEqual(res.data.createdBatches, [bName]);
+    assert.equal(res.data.errors.length, 3);
+
+    const users = (await call("admin/users", adminToken)).data;
+    assert.equal(users.find((x) => x.username === s1).batchName, bName);
+    assert.equal(users.find((x) => x.username === s2).batchName, bName);
+  });
+
+  it("admin password reset purana login/password band karta hai aur logs/consent safe rakhta hai", async () => {
+    const u = "rst_" + randomBytes(4).toString("hex");
+    const oldPass = "OldPass_" + randomBytes(4).toString("hex");
+    const newPass = "NewPass_" + randomBytes(4).toString("hex");
+    await call("admin/users", adminToken, { username: u, password: oldPass });
+    await grantParentConsent(u);
+
+    const oldToken = (await call("login", "", { username: u, password: oldPass })).data.token;
+    assert.equal((await call("admin/users/reset-password", adminToken, { username: u, newPassword: "123" })).status, 400);
+    assert.equal((await call("admin/users/reset-password", adminToken, { username: u, newPassword: newPass })).status, 200);
+
+    // Purana token aur purana password band
+    assert.equal((await call("exams", oldToken)).status, 401);
+    assert.equal((await call("login", "", { username: u, password: oldPass })).status, 401);
+    // Naya password kaam kare aur consent safe rahe
+    const newLogin = await call("login", "", { username: u, password: newPass });
+    assert.equal(newLogin.status, 200);
+    const meta = (await call("admin/users", adminToken)).data.find((x) => x.username === u);
+    assert.equal(meta.parentConsent.status, "active");
+
+    const rep = (await call("admin/report?examId=1", adminToken)).data;
+    const row = rep.students.find((s) => s.username === u);
+    assert.ok(row.logs.some((l) => l.what.startsWith("Password reset kiya") && !l.isViolation));
+  });
+});
+
 describe("Database migration (idempotent)", () => {
   it("purani schema ko do baar migrate karne par bhi data safe rehta hai", () => {
     const legacy = new DatabaseSync(legacyDbPath);
@@ -1215,6 +1344,9 @@ describe("Database migration (idempotent)", () => {
 
     const userCols = migrated.prepare("PRAGMA table_info(users)").all();
     assert.ok(userCols.some((c) => c.name === "user_id"));
+    assert.ok(userCols.some((c) => c.name === "batch_id"));
+    const examCols = migrated.prepare("PRAGMA table_info(exams)").all();
+    assert.ok(examCols.some((c) => c.name === "batch_id"));
     const oldUser = migrated.prepare("SELECT user_id FROM users WHERE username = 'old_stu'").get();
     assert.ok(oldUser.user_id);
     const oldLog = migrated.prepare("SELECT user_id FROM logs WHERE username = 'old_stu'").get();

@@ -48,6 +48,7 @@ const statusClass = (status) =>
 export default function Admin() {
   const [tab, setTab] = useState("report");
   const [exams, setExams] = useState([]);
+  const [batches, setBatches] = useState([]);
   const [examId, setExamId] = useState(null);
   const [report, setReport] = useState({ exam: null, results: [], events: [], students: [], totalQuestions: 0 });
   const [questions, setQuestions] = useState([]);
@@ -56,12 +57,14 @@ export default function Admin() {
   const [text, setText] = useState("");
   const [options, setOptions] = useState(empty);
   const [correct, setCorrect] = useState(0);
+  const [editingQ, setEditingQ] = useState(null);
 
   // exam form
   const [newTitle, setNewTitle] = useState("");
   const [newDuration, setNewDuration] = useState("10");
   const [newLimit, setNewLimit] = useState("5");
   const [newQuestionLimit, setNewQuestionLimit] = useState("0");
+  const [newBatchId, setNewBatchId] = useState("");
   const [editing, setEditing] = useState(null);
 
   const [message, setMessage] = useState("");
@@ -84,8 +87,12 @@ export default function Admin() {
 
   async function load(preferredId) {
     try {
-      const list = await api("admin/exams");
+      const [list, batchList] = await Promise.all([
+        api("admin/exams"),
+        api("admin/batches"),
+      ]);
       setExams(list);
+      setBatches(batchList);
       const targetId = preferredId || examId || list[0]?.id;
       if (targetId) {
         setExamId(targetId);
@@ -118,11 +125,13 @@ export default function Admin() {
         duration_minutes: Number(newDuration),
         violation_limit: Number(newLimit),
         question_limit: Number(newQuestionLimit),
+        batch_id: newBatchId ? Number(newBatchId) : null,
       });
       setNewTitle("");
       setNewDuration("10");
       setNewLimit("5");
       setNewQuestionLimit("0");
+      setNewBatchId("");
       setMsgType("success");
       setMessage("Naya exam ban gaya ✓");
       await load(res.id);
@@ -140,6 +149,7 @@ export default function Admin() {
         duration_minutes: Number(editing.duration_minutes),
         violation_limit: Number(editing.violation_limit),
         question_limit: Number(editing.question_limit),
+        batch_id: editing.batch_id ? Number(editing.batch_id) : null,
       });
       setEditing(null);
       setMsgType("success");
@@ -183,6 +193,31 @@ export default function Admin() {
       await api("admin/questions/delete", { id });
       setMsgType("success");
       setMessage("Question delete ho gaya");
+      await load(examId);
+    } catch (e) {
+      setMsgType("error");
+      setMessage(e.message);
+    }
+  }
+
+  function startEditQuestion(q) {
+    const padded = [...q.options];
+    while (padded.length < 4) padded.push("");
+    const ansIdx = Math.max(0, padded.indexOf(q.answer));
+    setEditingQ({ id: q.id, text: q.text, options: padded, correct: ansIdx });
+  }
+
+  async function saveEditQuestion() {
+    try {
+      await api("admin/questions/update", {
+        id: editingQ.id,
+        text: editingQ.text,
+        options: editingQ.options,
+        answer: editingQ.options[editingQ.correct],
+      });
+      setEditingQ(null);
+      setMsgType("success");
+      setMessage("Question update ho gaya ✓ (purane attempts ka snapshot safe hai)");
       await load(examId);
     } catch (e) {
       setMsgType("error");
@@ -603,6 +638,16 @@ export default function Admin() {
                 onChange={(e) => setNewQuestionLimit(e.target.value)}
                 style={{ flex: "0 0 110px" }}
               />
+              <select
+                value={newBatchId}
+                onChange={(e) => setNewBatchId(e.target.value)}
+                title="Kis batch ko dikhe"
+              >
+                <option value="">Sabhi batches</option>
+                {batches.map((b) => (
+                  <option key={b.id} value={b.id}>{b.name}</option>
+                ))}
+              </select>
               <button onClick={createExam}>Exam banao</button>
             </div>
             <p className="subtle" style={{ marginTop: 8 }}>
@@ -650,6 +695,16 @@ export default function Admin() {
                           onChange={(e) => setEditing({ ...editing, question_limit: e.target.value })}
                           style={{ flex: "0 0 100px" }}
                         />
+                        <select
+                          value={editing.batch_id}
+                          onChange={(e) => setEditing({ ...editing, batch_id: e.target.value })}
+                          title="Kis batch ko dikhe"
+                        >
+                          <option value="">Sabhi batches</option>
+                          {batches.map((b) => (
+                            <option key={b.id} value={String(b.id)}>{b.name}</option>
+                          ))}
+                        </select>
                         <button className="btn-success btn-sm" onClick={saveEdit}>Save</button>
                         <button className="btn-secondary btn-sm" onClick={() => setEditing(null)}>Cancel</button>
                       </div>
@@ -660,6 +715,9 @@ export default function Admin() {
                             {ex.title}{" "}
                             <span className={ex.active ? "badge success" : "badge error"} style={{ marginLeft: 6 }}>
                               {ex.active ? "Chalu" : "Band"}
+                            </span>
+                            <span className="badge" style={{ marginLeft: 6 }}>
+                              {ex.batchName ? `Batch: ${ex.batchName}` : "Sabhi batches"}
                             </span>
                           </div>
                           <div className="list-item-sub">
@@ -678,6 +736,7 @@ export default function Admin() {
                               duration_minutes: String(ex.duration_minutes),
                               violation_limit: String(ex.violation_limit),
                               question_limit: String(ex.question_limit || 0),
+                              batch_id: ex.batch_id ? String(ex.batch_id) : "",
                             })}
                           >
                             Edit
@@ -735,22 +794,66 @@ export default function Admin() {
               <p className="empty-text">Is exam mein abhi koi question nahi hai</p>
             ) : (
               <div className="list-stack">
-                {questions.map((q) => (
-                  <div className="list-item" key={q.id}>
-                    <div className="list-item-main">
-                      <div className="list-item-title">{q.text}</div>
-                      <div className="list-item-sub">Sahi jawab: {q.answer}</div>
+                {questions.map((q) => {
+                  const isEditingQ = editingQ?.id === q.id;
+                  return (
+                    <div className="list-item" key={q.id}>
+                      {isEditingQ ? (
+                        <div className="form-stack" style={{ width: "100%" }}>
+                          <input
+                            placeholder="Question"
+                            value={editingQ.text}
+                            onChange={(e) => setEditingQ({ ...editingQ, text: e.target.value })}
+                          />
+                          {editingQ.options.map((opt, i) => (
+                            <div className="option-input-row" key={i}>
+                              <input
+                                type="radio"
+                                name={"edit-correct-" + q.id}
+                                checked={editingQ.correct === i}
+                                onChange={() => setEditingQ({ ...editingQ, correct: i })}
+                              />
+                              <input
+                                placeholder={"Option " + (i + 1)}
+                                value={opt}
+                                onChange={(e) =>
+                                  setEditingQ({
+                                    ...editingQ,
+                                    options: editingQ.options.map((o, j) => (j === i ? e.target.value : o)),
+                                  })
+                                }
+                              />
+                            </div>
+                          ))}
+                          <div className="btn-group">
+                            <button className="btn-success btn-sm" onClick={saveEditQuestion}>Save</button>
+                            <button className="btn-secondary btn-sm" onClick={() => setEditingQ(null)}>Cancel</button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="list-item-main">
+                            <div className="list-item-title">{q.text}</div>
+                            <div className="list-item-sub">
+                              Options: {q.options.join(" | ")} • Sahi jawab: <strong>{q.answer}</strong>
+                            </div>
+                          </div>
+                          <div className="btn-group">
+                            <button className="btn-secondary btn-sm" onClick={() => startEditQuestion(q)}>Edit</button>
+                            <button className="btn-danger btn-sm" onClick={() => remove(q.id)}>Delete</button>
+                          </div>
+                        </>
+                      )}
                     </div>
-                    <button className="btn-danger btn-sm" onClick={() => remove(q.id)}>Delete</button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
         </>
       )}
 
-      {tab === "students" && <Students />}
+      {tab === "students" && <Students batches={batches} onBatchesChanged={() => load(examId)} />}
     </div>
   );
 }

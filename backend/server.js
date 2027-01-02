@@ -65,6 +65,7 @@ const NON_VIOLATION_PREFIXES = [
   "Face allow kiya",
   "Face register kiya",
   "Face data delete",
+  "Password reset",
 ];
 const isReviewFlag = (what) => String(what || "").startsWith("Face mismatch (admin review)");
 const isViolation = (what) => {
@@ -91,6 +92,54 @@ function formatIST(value = Date.now()) {
 }
 
 const getExam = (id) => db.prepare("SELECT * FROM exams WHERE id = ?").get(Number(id));
+const getBatch = (id) => db.prepare("SELECT * FROM batches WHERE id = ?").get(Number(id));
+const getBatchByName = (name) =>
+  db.prepare("SELECT * FROM batches WHERE LOWER(name) = LOWER(?)").get(String(name || "").trim());
+const canAccessExamBatch = (user, exam) => {
+  if (!user || !exam) return false;
+  if (user.role === "admin" || exam.batch_id === null || exam.batch_id === undefined) return true;
+  return Number(user.batch_id) === Number(exam.batch_id);
+};
+
+function parseCsvRows(text) {
+  const clean = String(text || "").replace(/^\uFEFF/, "");
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (clean[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(cell.trim());
+      cell = "";
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && clean[i + 1] === "\n") i++;
+      row.push(cell.trim());
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell.trim());
+  if (row.some((c) => c.length > 0)) rows.push(row);
+  return rows;
+}
 
 const addQuestion = (examId, text, options, answer) =>
   db.prepare("INSERT INTO questions (exam_id, text, options, answer) VALUES (?, ?, ?, ?)")
@@ -402,7 +451,7 @@ app.post("/api/login", (req, res) => {
 app.use("/api", (req, res, next) => {
   const token = (req.headers.authorization || "").replace("Bearer ", "");
   req.token = token;
-  req.user = db.prepare(`SELECT users.username, users.role, users.user_id FROM tokens
+  req.user = db.prepare(`SELECT users.username, users.role, users.user_id, users.batch_id FROM tokens
     JOIN users ON users.username = tokens.username
     WHERE token = ? AND expires > ?`).get(token, Date.now());
   if (!req.user) return res.status(401).json({ error: "Pehle login karo" });
@@ -418,7 +467,9 @@ app.post("/api/logout", (req, res) => {
 app.get("/api/exams", (req, res) => {
   finalizeAllExpiredAttempts();
   const consent = getParentConsentInfo(req.user);
-  const exams = db.prepare("SELECT * FROM exams WHERE active = 1 ORDER BY id").all();
+  const exams = db.prepare("SELECT * FROM exams WHERE active = 1 ORDER BY id").all()
+    .filter((ex) => canAccessExamBatch(req.user, ex) || Boolean(getAttempt(req.user.username, ex.id)));
+  const batchMap = new Map(db.prepare("SELECT id, name FROM batches").all().map((b) => [b.id, b.name]));
   const list = exams.map((ex) => {
     const bankCount = db.prepare("SELECT COUNT(*) as c FROM questions WHERE exam_id = ?").get(ex.id).c;
     const attempt = getAttempt(req.user.username, ex.id);
@@ -433,6 +484,8 @@ app.get("/api/exams", (req, res) => {
       duration_minutes: ex.duration_minutes,
       violation_limit: ex.violation_limit,
       question_limit: ex.question_limit || 0,
+      batch_id: ex.batch_id ?? null,
+      batchName: ex.batch_id ? (batchMap.get(ex.batch_id) || null) : null,
       bankCount,
       questionCount: effectiveCount,
       cameraExempt: Boolean(exemption),
@@ -457,6 +510,9 @@ app.post("/api/camera-ready", (req, res) => {
   const exam = getExam(examId);
   if (!exam) return res.status(404).json({ error: "Exam nahi mila" });
   const attempt = getAttempt(req.user.username, examId);
+  if (req.user.role !== "admin" && !canAccessExamBatch(req.user, exam) && !attempt) {
+    return res.status(403).json({ error: "Yeh exam aapke batch ke liye nahi hai" });
+  }
   if (req.user.role !== "admin" && !exam.active && !attempt) {
     return res.status(403).json({ error: "Yeh exam band hai" });
   }
@@ -475,7 +531,11 @@ app.post("/api/camera-ready", (req, res) => {
 // ---- student face verification (server-side matching, auto-fail nahi) ----
 app.post("/api/face/challenge", (req, res) => {
   const examId = Number(req.body?.examId || defaultExamId);
-  if (!getExam(examId)) return res.status(404).json({ error: "Exam nahi mila" });
+  const exam = getExam(examId);
+  if (!exam) return res.status(404).json({ error: "Exam nahi mila" });
+  if (req.user.role !== "admin" && !canAccessExamBatch(req.user, exam) && !getAttempt(req.user.username, examId)) {
+    return res.status(403).json({ error: "Yeh exam aapke batch ke liye nahi hai" });
+  }
   if (req.user.role !== "admin" && !getParentConsentInfo(req.user).ok) {
     return res.status(403).json({ error: "Parent consent ke bina face verification nahi chal sakta" });
   }
@@ -683,6 +743,9 @@ app.get("/api/questions", (req, res) => {
     if (!exam.active && !attempt) {
       return res.status(403).json({ error: "Yeh exam band hai" });
     }
+    if (!canAccessExamBatch(req.user, exam) && !attempt) {
+      return res.status(403).json({ error: "Yeh exam aapke batch ke liye nahi hai" });
+    }
     if (!attempt) {
       return res.status(403).json({ error: "Pehle exam shuru karo" });
     }
@@ -711,6 +774,9 @@ app.post("/api/start", (req, res) => {
   let a = finalizeAttemptIfExpired(getAttempt(name, examId));
   if (!a) {
     if (!exam.active) return res.status(403).json({ error: "Yeh exam band hai" });
+    if (req.user.role !== "admin" && !canAccessExamBatch(req.user, exam)) {
+      return res.status(403).json({ error: "Yeh exam aapke batch ke liye nahi hai" });
+    }
     if (req.user.role !== "admin") {
       const exemption = getCameraExemption(name, examId);
       if (!exemption && !hasValidCameraCheck(name, examId)) {
@@ -843,8 +909,11 @@ app.use("/api/admin", (req, res, next) => {
 // ---- admin exams ----
 app.get("/api/admin/exams", (req, res) => {
   const exams = db.prepare("SELECT * FROM exams ORDER BY id").all();
+  const batchMap = new Map(db.prepare("SELECT id, name FROM batches").all().map((b) => [b.id, b.name]));
   res.json(exams.map((ex) => ({
     ...ex,
+    batch_id: ex.batch_id ?? null,
+    batchName: ex.batch_id ? (batchMap.get(ex.batch_id) || null) : null,
     questionCount: db.prepare("SELECT COUNT(*) as c FROM questions WHERE exam_id = ?").get(ex.id).c,
     attemptCount: db.prepare("SELECT COUNT(*) as c FROM attempts WHERE exam_id = ?").get(ex.id).c,
   })));
@@ -856,6 +925,8 @@ app.post("/api/admin/exams", (req, res) => {
   const active = req.body?.active === undefined ? 1 : (req.body.active ? 1 : 0);
   const violationLimit = req.body?.violation_limit === undefined ? 5 : Number(req.body.violation_limit);
   const questionLimit = req.body?.question_limit === undefined ? 0 : Number(req.body.question_limit);
+  const batchRaw = req.body?.batch_id;
+  const batchId = batchRaw === undefined || batchRaw === null || batchRaw === "" ? null : Number(batchRaw);
 
   if (!title || !Number.isInteger(duration) || duration < 1 || duration > 300) {
     return res.status(400).json({ error: "Exam title aur duration (1-300 minute) sahi daalo" });
@@ -866,8 +937,11 @@ app.post("/api/admin/exams", (req, res) => {
   if (!Number.isInteger(questionLimit) || questionLimit < 0 || questionLimit > 500) {
     return res.status(400).json({ error: "Question limit 0 se 500 ke beech poora number ho (0 = saare)" });
   }
-  const info = db.prepare("INSERT INTO exams (title, duration_minutes, active, violation_limit, question_limit) VALUES (?, ?, ?, ?, ?)")
-    .run(title, duration, active, violationLimit, questionLimit);
+  if (batchId !== null && (!Number.isInteger(batchId) || !getBatch(batchId))) {
+    return res.status(400).json({ error: "Chuna hua batch nahi mila" });
+  }
+  const info = db.prepare("INSERT INTO exams (title, duration_minutes, active, violation_limit, question_limit, batch_id) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(title, duration, active, violationLimit, questionLimit, batchId);
   res.json({ done: true, id: Number(info.lastInsertRowid) });
 });
 
@@ -881,6 +955,9 @@ app.post("/api/admin/exams/update", (req, res) => {
   const active = req.body?.active === undefined ? existing.active : (req.body.active ? 1 : 0);
   const violationLimit = req.body?.violation_limit === undefined ? existing.violation_limit : Number(req.body.violation_limit);
   const questionLimit = req.body?.question_limit === undefined ? (existing.question_limit || 0) : Number(req.body.question_limit);
+  const batchId = req.body?.batch_id === undefined
+    ? (existing.batch_id ?? null)
+    : (req.body.batch_id === null || req.body.batch_id === "" ? null : Number(req.body.batch_id));
 
   if (!title || !Number.isInteger(duration) || duration < 1 || duration > 300) {
     return res.status(400).json({ error: "Exam title aur duration (1-300 minute) sahi daalo" });
@@ -891,8 +968,11 @@ app.post("/api/admin/exams/update", (req, res) => {
   if (!Number.isInteger(questionLimit) || questionLimit < 0 || questionLimit > 500) {
     return res.status(400).json({ error: "Question limit 0 se 500 ke beech poora number ho (0 = saare)" });
   }
-  db.prepare("UPDATE exams SET title = ?, duration_minutes = ?, active = ?, violation_limit = ?, question_limit = ? WHERE id = ?")
-    .run(title, duration, active, violationLimit, questionLimit, id);
+  if (batchId !== null && (!Number.isInteger(batchId) || !getBatch(batchId))) {
+    return res.status(400).json({ error: "Chuna hua batch nahi mila" });
+  }
+  db.prepare("UPDATE exams SET title = ?, duration_minutes = ?, active = ?, violation_limit = ?, question_limit = ?, batch_id = ? WHERE id = ?")
+    .run(title, duration, active, violationLimit, questionLimit, batchId, id);
   res.json({ done: true });
 });
 
@@ -903,8 +983,10 @@ app.get("/api/admin/report", (req, res) => {
   const exam = getExam(examId);
   if (!exam) return res.status(404).json({ error: "Exam nahi mila" });
 
-  const users = db.prepare("SELECT username, role, user_id FROM users").all();
-  const studentUsers = users.filter((u) => u.role === "student");
+  const users = db.prepare("SELECT username, role, user_id, batch_id FROM users").all();
+  const studentUsers = users.filter(
+    (u) => u.role === "student" && (!exam.batch_id || Number(u.batch_id) === Number(exam.batch_id))
+  );
   const userById = new Map(users.map((u) => [u.user_id, u]));
   const activeKeyByUsername = new Map(users.map((u) => [u.username, `user:${u.user_id}`]));
 
@@ -1205,14 +1287,68 @@ app.post("/api/admin/questions", (req, res) => {
   res.json({ done: true });
 });
 
+app.post("/api/admin/questions/update", (req, res) => {
+  const id = Number(req.body?.id);
+  const existing = db.prepare("SELECT * FROM questions WHERE id = ?").get(id);
+  if (!existing) return res.status(404).json({ error: "Question nahi mila" });
+
+  const text = String(req.body?.text || "").trim();
+  const options = (Array.isArray(req.body?.options) ? req.body.options : [])
+    .map((o) => String(o).trim()).filter(Boolean);
+  const answer = String(req.body?.answer || "").trim();
+
+  if (!text || options.length < 2 || new Set(options).size !== options.length || !options.includes(answer)) {
+    return res.status(400).json({ error: "Question, 2 alag options aur sahi jawab zaroori hai" });
+  }
+  db.prepare("UPDATE questions SET text = ?, options = ?, answer = ? WHERE id = ?")
+    .run(text, JSON.stringify(options), answer, id);
+  res.json({ done: true });
+});
+
 app.post("/api/admin/questions/delete", (req, res) => {
   db.prepare("DELETE FROM questions WHERE id = ?").run(Number(req.body?.id));
   res.json({ done: true });
 });
 
+// ---- admin batches / classes ----
+app.get("/api/admin/batches", (req, res) => {
+  const batches = db.prepare("SELECT * FROM batches ORDER BY name").all();
+  res.json(batches.map((b) => ({
+    ...b,
+    studentCount: db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'student' AND batch_id = ?").get(b.id).c,
+    examCount: db.prepare("SELECT COUNT(*) as c FROM exams WHERE batch_id = ?").get(b.id).c,
+  })));
+});
+
+app.post("/api/admin/batches", (req, res) => {
+  const name = String(req.body?.name || "").trim();
+  if (name.length < 2 || name.length > 60) {
+    return res.status(400).json({ error: "Batch ka naam 2 se 60 akshar ka hona chahiye" });
+  }
+  if (getBatchByName(name)) {
+    return res.status(400).json({ error: "Yeh batch naam pehle se hai" });
+  }
+  const info = db.prepare("INSERT INTO batches (name, created_at) VALUES (?, ?)").run(name, formatIST());
+  res.json({ done: true, id: Number(info.lastInsertRowid), name });
+});
+
+app.post("/api/admin/batches/delete", (req, res) => {
+  const id = Number(req.body?.id);
+  const batch = getBatch(id);
+  if (!batch) return res.status(404).json({ error: "Batch nahi mila" });
+  const examCount = db.prepare("SELECT COUNT(*) as c FROM exams WHERE batch_id = ?").get(id).c;
+  if (examCount > 0) {
+    return res.status(400).json({ error: "Is batch se exam jude hain. Pehle un exam ka batch badlo." });
+  }
+  db.prepare("UPDATE users SET batch_id = NULL WHERE batch_id = ?").run(id);
+  db.prepare("DELETE FROM batches WHERE id = ?").run(id);
+  res.json({ done: true });
+});
+
 // ---- admin se students ----
 app.get("/api/admin/users", (req, res) => {
-  const students = db.prepare("SELECT username, role, user_id FROM users WHERE role = 'student' ORDER BY username").all();
+  const students = db.prepare("SELECT username, role, user_id, batch_id FROM users WHERE role = 'student' ORDER BY username").all();
+  const batchMap = new Map(db.prepare("SELECT id, name FROM batches").all().map((b) => [b.id, b.name]));
   const consents = db.prepare("SELECT * FROM parent_consents").all();
   const consentMap = new Map(consents.map((c) => [c.username, c]));
   const profiles = db.prepare("SELECT username, user_id, sample_count, registered_by, registered_at FROM face_profiles").all();
@@ -1224,6 +1360,8 @@ app.get("/api/admin/users", (req, res) => {
     const validFp = fp && fp.user_id === s.user_id ? fp : null;
     return {
       username: s.username,
+      batch_id: s.batch_id ?? null,
+      batchName: s.batch_id ? (batchMap.get(s.batch_id) || null) : null,
       faceSamples: validFp ? validFp.sample_count : 0,
       faceRegisteredAt: validFp ? validFp.registered_at : null,
       faceRegisteredBy: validFp ? validFp.registered_by : null,
@@ -1301,17 +1439,125 @@ app.post("/api/admin/parent-consent/revoke", (req, res) => {
 app.post("/api/admin/users", (req, res) => {
   const username = String(req.body?.username || "").trim();
   const password = String(req.body?.password || "");
+  const batchRaw = req.body?.batch_id;
+  const batchId = batchRaw === undefined || batchRaw === null || batchRaw === "" ? null : Number(batchRaw);
   if (!/^[a-z0-9_.-]{3,30}$/i.test(username) || password.length < 8) {
     return res.status(400).json({ error: "Naam 3+ akshar (bina space), password 8+ akshar" });
+  }
+  if (batchId !== null && (!Number.isInteger(batchId) || !getBatch(batchId))) {
+    return res.status(400).json({ error: "Chuna hua batch nahi mila" });
   }
   if (db.prepare("SELECT 1 FROM users WHERE username = ?").get(username)) {
     return res.status(400).json({ error: "Yeh naam pehle se hai" });
   }
   const salt = randomUUID();
   const userId = randomUUID();
-  db.prepare("INSERT INTO users (username, salt, hash, role, user_id) VALUES (?, ?, ?, 'student', ?)")
-    .run(username, salt, hashPassword(password, salt), userId);
+  db.prepare("INSERT INTO users (username, salt, hash, role, user_id, batch_id) VALUES (?, ?, ?, 'student', ?, ?)")
+    .run(username, salt, hashPassword(password, salt), userId, batchId);
   res.json({ done: true });
+});
+
+app.post("/api/admin/users/batch", (req, res) => {
+  const username = String(req.body?.username || "").trim();
+  const batchRaw = req.body?.batch_id;
+  const batchId = batchRaw === undefined || batchRaw === null || batchRaw === "" ? null : Number(batchRaw);
+  const user = db.prepare("SELECT username, role FROM users WHERE username = ?").get(username);
+  if (!user || user.role !== "student") return res.status(404).json({ error: "Student nahi mila" });
+  if (batchId !== null && (!Number.isInteger(batchId) || !getBatch(batchId))) {
+    return res.status(400).json({ error: "Chuna hua batch nahi mila" });
+  }
+  db.prepare("UPDATE users SET batch_id = ? WHERE username = ?").run(batchId, username);
+  res.json({ done: true });
+});
+
+app.post("/api/admin/users/reset-password", (req, res) => {
+  const username = String(req.body?.username || "").trim();
+  const newPassword = String(req.body?.newPassword || "");
+  const user = db.prepare("SELECT username, role, user_id FROM users WHERE username = ?").get(username);
+  if (!user || user.role !== "student") return res.status(404).json({ error: "Student nahi mila" });
+  if (newPassword.length < 8) {
+    return res.status(400).json({ error: "Naya password kam se kam 8 akshar ka hona chahiye" });
+  }
+  const salt = randomUUID();
+  db.prepare("UPDATE users SET salt = ?, hash = ? WHERE username = ?")
+    .run(salt, hashPassword(newPassword, salt), username);
+  // Purane password wale active login tokens band karo
+  db.prepare("DELETE FROM tokens WHERE username = ?").run(username);
+  db.prepare("INSERT INTO logs (username, exam_id, what, time, user_id) VALUES (?, ?, ?, ?, ?)")
+    .run(username, defaultExamId, `Password reset kiya (${req.user.username})`, formatIST(), user.user_id);
+  res.json({ done: true });
+});
+
+app.post("/api/admin/users/import", (req, res) => {
+  const csv = String(req.body?.csv || "");
+  if (!csv.trim()) return res.status(400).json({ error: "CSV text ya file daalo" });
+
+  const rows = parseCsvRows(csv);
+  if (rows.length === 0) return res.status(400).json({ error: "CSV khali hai" });
+  if (rows.length > 501) return res.status(400).json({ error: "Ek baar mein maximum 500 students import kar sakte ho" });
+
+  // Header row skip karo agar pehli row username/naam jaisi ho
+  let startIdx = 0;
+  const firstCell = String(rows[0][0] || "").toLowerCase();
+  const secondCell = String(rows[0][1] || "").toLowerCase();
+  if (["username", "naam", "name", "student"].includes(firstCell) && ["password", "pass"].includes(secondCell)) {
+    startIdx = 1;
+  }
+
+  let imported = 0;
+  let skipped = 0;
+  const errors = [];
+  const createdBatches = [];
+  const insertUser = db.prepare(
+    "INSERT INTO users (username, salt, hash, role, user_id, batch_id) VALUES (?, ?, ?, 'student', ?, ?)"
+  );
+  const existsStmt = db.prepare("SELECT 1 FROM users WHERE username = ?");
+
+  for (let i = startIdx; i < rows.length; i++) {
+    const rowNum = i + 1;
+    const [rawName = "", rawPass = "", rawBatch = ""] = rows[i];
+    const uname = rawName.trim();
+    const pass = rawPass.trim();
+    const batchName = rawBatch.trim();
+
+    if (!/^[a-z0-9_.-]{3,30}$/i.test(uname)) {
+      skipped++;
+      errors.push(`Row ${rowNum}: naam galat hai (${uname || "khali"})`);
+      continue;
+    }
+    if (pass.length < 8) {
+      skipped++;
+      errors.push(`Row ${rowNum} (${uname}): password 8+ akshar hona chahiye`);
+      continue;
+    }
+    if (existsStmt.get(uname)) {
+      skipped++;
+      errors.push(`Row ${rowNum} (${uname}): naam pehle se hai`);
+      continue;
+    }
+
+    let batchId = null;
+    if (batchName) {
+      if (batchName.length < 2 || batchName.length > 60) {
+        skipped++;
+        errors.push(`Row ${rowNum} (${uname}): batch naam 2-60 akshar ho`);
+        continue;
+      }
+      let batch = getBatchByName(batchName);
+      if (!batch) {
+        const info = db.prepare("INSERT INTO batches (name, created_at) VALUES (?, ?)").run(batchName, formatIST());
+        batch = { id: Number(info.lastInsertRowid), name: batchName };
+        createdBatches.push(batchName);
+      }
+      batchId = batch.id;
+    }
+
+    const salt = randomUUID();
+    insertUser.run(uname, salt, hashPassword(pass, salt), randomUUID(), batchId);
+    imported++;
+  }
+
+  res.json({ imported, skipped, errors, createdBatches });
 });
 
 app.post("/api/admin/users/delete", (req, res) => {

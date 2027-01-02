@@ -11,7 +11,8 @@ Online exam aur proctoring system jisme student ke browser mein camera/face dete
 - Server-side timer (time khatam hone par saved answers se automatic score), auto-save, question palette & mark for review
 - Har student ko questions aur options random order mein + attempt start par frozen question snapshot
 - Screen share (`Entire Screen`) + `@vladmandic/human` camera & face verification (admin ke saamne 3–5 sample register — parent consent zaroori; exam se pehle random liveness `blink + head turn`; exam ke beech har 10s match; mismatch par log + snapshot **admin review** ke liye, **auto-fail nahi**)
-- Multiple exams: title, duration (minutes), violation limit (`0` = auto-submit band, par violations count hote hain), question limit (`0` = saare sawaal), chalu/band toggle
+- Multiple exams: title, duration (minutes), violation limit (`0` = auto-submit band, par violations count hote hain), question limit (`0` = saare sawaal), **class/batch visibility** (`Sabhi batches` ya chuna hua batch), chalu/band toggle
+- Admin tools: **sawaal edit** (existing attempts snapshot safe), **CSV se students import** (auto-batch + row error report), aur **password reset** (purane tokens band, data/consent safe)
 - `/api/questions` student ko tabhi milta hai jab attempt shuru ho chuka ho (admin ko chhod kar)
 - Violation limit warning, 4s burst dedupe, last saved answers se server-side auto-submit
 - Admin report + CSV download (safe escaping): violations count auto-submit counter ke barabar, logs time `Asia/Kolkata` (IST) mein, purane logs delete nahi hote aur `user_id` se deleted accounts ke logs naye same-naam account se alag rehte hain
@@ -100,7 +101,7 @@ Server startup par agar `ADMIN_USER` aur `ADMIN_PASS` set hon, to `db.js` automa
 npm test
 ```
 
-- `backend/test.js` built-in `node:test` use karta hai (koi extra library nahi) — **24 automated tests** (10 suites) cover karte hain: login/lockout (`username + IP`), logout token delete, single active login, 401/403, parent consent gate/withdraw/delete, camera/face gate + admin chhoot, `@vladmandic/human` face register (parent consent required)/liveness/match/3-mismatch review (auto-fail nahi)/snapshot auth & traversal/delete, `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen question snapshot, save/submit/late auto-scoring, multiple exams, violation limit (`0` par counting ON, auto-submit OFF), dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
+- `backend/test.js` built-in `node:test` use karta hai (koi extra library nahi) — **28 automated tests** (11 suites) cover karte hain: login/lockout (`username + IP`), logout token delete, single active login, 401/403, parent consent gate/withdraw/delete, camera/face gate + admin chhoot, `@vladmandic/human` face register (parent consent required)/liveness/match/3-mismatch review (auto-fail nahi)/snapshot auth & traversal/delete, classes/batches + exam isolation + delete protection, sawaal edit, CSV student import, password reset, `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen question snapshot, save/submit/late auto-scoring, multiple exams, violation limit (`0` par counting ON, auto-submit OFF), dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
 - Test apna alag temporary `DB_PATH` (`os.tmpdir()`), alag port aur random passwords use karta hai.
 - Asli `backend/exam.db` ko **bilkul touch nahi karta**, aur kaam khatam hone par temporary folder delete kar deta hai.
 

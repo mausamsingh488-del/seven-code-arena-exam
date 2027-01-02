@@ -289,7 +289,12 @@ export default function Exam() {
               return (
                 <div className="list-item" key={ex.id}>
                   <div className="list-item-main">
-                    <div className="list-item-title">{ex.title}</div>
+                    <div className="list-item-title">
+                      {ex.title}
+                      {ex.batchName && (
+                        <span className="badge" style={{ marginLeft: 6 }}>{ex.batchName}</span>
+                      )}
+                    </div>
                     <div className="list-item-sub">
                       {ex.duration_minutes} min • {ex.questionCount} questions
                       {ex.bankCount > ex.questionCount ? ` (${ex.bankCount} mein se)` : ""}

@@ -21,12 +21,23 @@ const TEST_CONDITIONS = [
 
 const todayISO = () => new Date().toISOString().slice(0, 10);
 
-export default function Students() {
+export default function Students({ batches: propBatches = [], onBatchesChanged }) {
   const [list, setList] = useState([]);
+  const [batches, setBatches] = useState(propBatches);
+  const [newBatchName, setNewBatchName] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [newUserBatch, setNewUserBatch] = useState("");
   const [message, setMessage] = useState("");
   const [msgType, setMsgType] = useState("success");
+
+  // CSV import
+  const [csvText, setCsvText] = useState("");
+  const [importSummary, setImportSummary] = useState(null);
+
+  // Password reset
+  const [resetUser, setResetUser] = useState(null);
+  const [resetPass, setResetPass] = useState("");
 
   const [openConsent, setOpenConsent] = useState(null);
   const [parentName, setParentName] = useState("");
@@ -65,13 +76,74 @@ export default function Students() {
   }, []);
 
   const load = () =>
-    api("admin/users")
-      .then(setList)
+    Promise.all([api("admin/users"), api("admin/batches")])
+      .then(([users, batchList]) => {
+        setList(users);
+        setBatches(batchList);
+      })
       .catch((e) => {
         setMsgType("error");
         setMessage(e.message);
       });
   useEffect(() => { load(); }, []);
+
+  async function createBatch() {
+    const ok = await send("admin/batches", { name: newBatchName }, "Batch ban gaya ✓");
+    if (ok) {
+      setNewBatchName("");
+      onBatchesChanged?.();
+    }
+  }
+
+  async function deleteBatch(id) {
+    const ok = await send("admin/batches/delete", { id }, "Batch delete ho gaya");
+    if (ok) onBatchesChanged?.();
+  }
+
+  async function assignBatch(stuName, batchId) {
+    const ok = await send(
+      "admin/users/batch",
+      { username: stuName, batch_id: batchId ? Number(batchId) : null },
+      `${stuName} ka batch update ho gaya ✓`
+    );
+    if (ok) onBatchesChanged?.();
+  }
+
+  async function doPasswordReset(stuName) {
+    const ok = await send(
+      "admin/users/reset-password",
+      { username: stuName, newPassword: resetPass },
+      `${stuName} ka password reset ho gaya ✓ (purana login band)`
+    );
+    if (ok) {
+      setResetUser(null);
+      setResetPass("");
+    }
+  }
+
+  async function onCsvFile(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setCsvText(text);
+    e.target.value = "";
+  }
+
+  async function importCsv() {
+    setImportSummary(null);
+    try {
+      const res = await api("admin/users/import", { csv: csvText });
+      setImportSummary(res);
+      setMsgType("success");
+      setMessage(`${res.imported} student import hue, ${res.skipped} skip`);
+      if (res.imported > 0) setCsvText("");
+      load();
+      onBatchesChanged?.();
+    } catch (e) {
+      setMsgType("error");
+      setMessage(e.message);
+    }
+  }
 
   async function send(url, body, done) {
     try {
@@ -249,11 +321,64 @@ export default function Students() {
   return (
     <>
       <section className="card">
+        <h2>Classes / Batches ({batches.length})</h2>
+        <div className="form-row">
+          <input
+            placeholder="Naya batch naam (e.g. Class 10-A)"
+            value={newBatchName}
+            onChange={(e) => setNewBatchName(e.target.value)}
+          />
+          <button onClick={createBatch}>Batch banao</button>
+        </div>
+        {batches.length > 0 && (
+          <div className="list-stack" style={{ marginTop: 10 }}>
+            {batches.map((b) => (
+              <div className="list-item" key={b.id}>
+                <div className="list-item-main">
+                  <div className="list-item-title">{b.name}</div>
+                  <div className="list-item-sub">
+                    {b.studentCount} student{b.studentCount === 1 ? "" : "s"} • {b.examCount} exam{b.examCount === 1 ? "" : "s"}
+                  </div>
+                </div>
+                <button
+                  className="btn-danger btn-sm"
+                  disabled={b.examCount > 0}
+                  title={b.examCount > 0 ? "Pehle exam ka batch badlo" : "Batch delete karo"}
+                  onClick={() => deleteBatch(b.id)}
+                >
+                  Delete
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="card">
         <h2>Students ({list.length})</h2>
         <div className="form-row">
           <input placeholder="Student ka naam" value={username} onChange={(e) => setUsername(e.target.value)} />
           <input placeholder="Password (8+)" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
-          <button onClick={() => send("admin/users", { username, password }, "Student ban gaya ✓")}>
+          <select value={newUserBatch} onChange={(e) => setNewUserBatch(e.target.value)} title="Batch chuno">
+            <option value="">Koi batch nahi</option>
+            {batches.map((b) => (
+              <option key={b.id} value={String(b.id)}>{b.name}</option>
+            ))}
+          </select>
+          <button
+            onClick={async () => {
+              const ok = await send(
+                "admin/users",
+                { username, password, batch_id: newUserBatch ? Number(newUserBatch) : null },
+                "Student ban gaya ✓"
+              );
+              if (ok) {
+                setUsername("");
+                setPassword("");
+                onBatchesChanged?.();
+              }
+            }}
+          >
             Student banao
           </button>
         </div>
@@ -276,6 +401,9 @@ export default function Students() {
                     <div className="list-item-main">
                       <div className="list-item-title">
                         {s.username}{" "}
+                        {s.batchName && (
+                          <span className="badge" style={{ marginLeft: 6 }}>{s.batchName}</span>
+                        )}
                         {isActive ? (
                           <span className="badge success" style={{ marginLeft: 6 }}>Parent consent ✓</span>
                         ) : isRevoked ? (
@@ -303,6 +431,26 @@ export default function Students() {
                       )}
                     </div>
                     <div className="btn-group">
+                      <select
+                        value={s.batch_id ? String(s.batch_id) : ""}
+                        onChange={(e) => assignBatch(s.username, e.target.value)}
+                        title="Student ka batch badlo"
+                        style={{ padding: "4px 6px", fontSize: 13 }}
+                      >
+                        <option value="">No batch</option>
+                        {batches.map((b) => (
+                          <option key={b.id} value={String(b.id)}>{b.name}</option>
+                        ))}
+                      </select>
+                      <button
+                        className="btn-secondary btn-sm"
+                        onClick={() => {
+                          setResetUser(resetUser === s.username ? null : s.username);
+                          setResetPass("");
+                        }}
+                      >
+                        {resetUser === s.username ? "Cancel" : "Reset pass"}
+                      </button>
                       <button className="btn-secondary btn-sm" onClick={() => toggleConsentPanel(s)}>
                         {isOpen ? "Band karo" : "Parent consent"}
                       </button>
@@ -327,6 +475,27 @@ export default function Students() {
                       </button>
                     </div>
                   </div>
+
+                  {resetUser === s.username && (
+                    <div className="report-logs">
+                      <h3>Password Reset — {s.username}</h3>
+                      <div className="form-row">
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          placeholder="Naya password (8+ akshar)"
+                          value={resetPass}
+                          onChange={(e) => setResetPass(e.target.value)}
+                        />
+                        <button className="btn-success btn-sm" onClick={() => doPasswordReset(s.username)}>
+                          Save Password
+                        </button>
+                        <button className="btn-secondary btn-sm" onClick={() => { setResetUser(null); setResetPass(""); }}>
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {isOpen && (
                     <div className="report-logs">
@@ -435,6 +604,45 @@ export default function Students() {
                 </div>
               );
             })}
+          </div>
+        )}
+      </section>
+
+      <section className="card">
+        <h2>CSV se Students Import</h2>
+        <p className="subtle" style={{ marginBottom: 8 }}>
+          Format: <code>username,password,batch</code> (batch optional — naya batch naam apne aap ban jayega).
+        </p>
+        <div className="form-stack">
+          <input type="file" accept=".csv,text/csv" onChange={onCsvFile} />
+          <textarea
+            rows={4}
+            placeholder={"username,password,batch\nrahul01,Pass12345,Class 10-A\npriya02,Pass67890,Class 10-B"}
+            value={csvText}
+            onChange={(e) => setCsvText(e.target.value)}
+            style={{ width: "100%", padding: 8, borderRadius: 6, border: "1px solid var(--border, #d1d5db)" }}
+          />
+          <div>
+            <button onClick={importCsv} disabled={!csvText.trim()}>Import CSV</button>
+          </div>
+        </div>
+        {importSummary && (
+          <div style={{ marginTop: 10 }}>
+            <p className="msg success">
+              Imported: {importSummary.imported} • Skipped: {importSummary.skipped}
+              {importSummary.createdBatches?.length > 0
+                ? ` • Naye batches: ${importSummary.createdBatches.join(", ")}`
+                : ""}
+            </p>
+            {importSummary.errors?.length > 0 && (
+              <div className="log-list" style={{ marginTop: 6 }}>
+                {importSummary.errors.map((err, i) => (
+                  <div className="log-item" key={i}>
+                    <span className="log-what">{err}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </section>
