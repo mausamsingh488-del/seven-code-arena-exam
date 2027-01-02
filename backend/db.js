@@ -13,7 +13,8 @@ db.exec(`
     title TEXT NOT NULL,
     duration_minutes INTEGER NOT NULL,
     active INTEGER NOT NULL DEFAULT 1,
-    violation_limit INTEGER NOT NULL DEFAULT 5
+    violation_limit INTEGER NOT NULL DEFAULT 5,
+    question_limit INTEGER NOT NULL DEFAULT 0
   );
 `);
 
@@ -39,6 +40,9 @@ function migrate() {
     if (!hasColumn("exams", "violation_limit")) {
       db.exec("ALTER TABLE exams ADD COLUMN violation_limit INTEGER NOT NULL DEFAULT 5");
     }
+    if (!hasColumn("exams", "question_limit")) {
+      db.exec("ALTER TABLE exams ADD COLUMN question_limit INTEGER NOT NULL DEFAULT 0");
+    }
 
     if (!hasColumn("questions", "exam_id")) {
       db.exec("ALTER TABLE questions ADD COLUMN exam_id INTEGER");
@@ -61,6 +65,7 @@ function migrate() {
           violation_count INTEGER NOT NULL DEFAULT 0,
           auto_submitted INTEGER NOT NULL DEFAULT 0,
           last_violation_at INTEGER NOT NULL DEFAULT 0,
+          question_order TEXT,
           PRIMARY KEY (username, exam_id)
         );
       `);
@@ -78,6 +83,9 @@ function migrate() {
       }
       if (!hasColumn("attempts", "last_violation_at")) {
         db.exec("ALTER TABLE attempts ADD COLUMN last_violation_at INTEGER NOT NULL DEFAULT 0");
+      }
+      if (!hasColumn("attempts", "question_order")) {
+        db.exec("ALTER TABLE attempts ADD COLUMN question_order TEXT");
       }
     }
 

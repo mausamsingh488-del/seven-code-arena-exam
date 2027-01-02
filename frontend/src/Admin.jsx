@@ -60,6 +60,7 @@ export default function Admin() {
   const [newTitle, setNewTitle] = useState("");
   const [newDuration, setNewDuration] = useState("10");
   const [newLimit, setNewLimit] = useState("5");
+  const [newQuestionLimit, setNewQuestionLimit] = useState("0");
   const [editing, setEditing] = useState(null);
 
   const [message, setMessage] = useState("");
@@ -112,10 +113,12 @@ export default function Admin() {
         title: newTitle,
         duration_minutes: Number(newDuration),
         violation_limit: Number(newLimit),
+        question_limit: Number(newQuestionLimit),
       });
       setNewTitle("");
       setNewDuration("10");
       setNewLimit("5");
+      setNewQuestionLimit("0");
       setMsgType("success");
       setMessage("Naya exam ban gaya ✓");
       await load(res.id);
@@ -132,6 +135,7 @@ export default function Admin() {
         title: editing.title,
         duration_minutes: Number(editing.duration_minutes),
         violation_limit: Number(editing.violation_limit),
+        question_limit: Number(editing.question_limit),
       });
       setEditing(null);
       setMsgType("success");
@@ -210,7 +214,7 @@ export default function Admin() {
       <select value={examId || ""} onChange={(e) => pickExam(e.target.value)}>
         {exams.map((ex) => (
           <option key={ex.id} value={ex.id}>
-            {ex.title} ({ex.duration_minutes} min, limit: {ex.violation_limit === 0 ? "band" : ex.violation_limit}){ex.active ? "" : " [Band]"}
+            {ex.title} ({ex.duration_minutes} min, limit: {ex.violation_limit === 0 ? "band" : ex.violation_limit}, sawaal: {ex.question_limit > 0 ? ex.question_limit : "saare"}){ex.active ? "" : " [Band]"}
           </option>
         ))}
       </select>
@@ -383,10 +387,20 @@ export default function Admin() {
                 onChange={(e) => setNewLimit(e.target.value)}
                 style={{ flex: "0 0 110px" }}
               />
+              <input
+                type="number"
+                min="0"
+                max="500"
+                placeholder="Sawaal"
+                title="Bank se kitne sawaal aayenge (0 = saare)"
+                value={newQuestionLimit}
+                onChange={(e) => setNewQuestionLimit(e.target.value)}
+                style={{ flex: "0 0 110px" }}
+              />
               <button onClick={createExam}>Exam banao</button>
             </div>
             <p className="subtle" style={{ marginTop: 8 }}>
-              Duration minutes mein hai. Violation limit default 5 hai (0 matlab auto-submit band).
+              Duration minutes mein hai. Violation limit default 5 hai (0 = auto-submit band). Sawaal limit 0 matlab question bank ke saare sawaal random order mein aayenge.
             </p>
           </section>
 
@@ -421,6 +435,15 @@ export default function Admin() {
                           onChange={(e) => setEditing({ ...editing, violation_limit: e.target.value })}
                           style={{ flex: "0 0 100px" }}
                         />
+                        <input
+                          type="number"
+                          min="0"
+                          max="500"
+                          title="Bank se kitne sawaal (0 = saare)"
+                          value={editing.question_limit}
+                          onChange={(e) => setEditing({ ...editing, question_limit: e.target.value })}
+                          style={{ flex: "0 0 100px" }}
+                        />
                         <button className="btn-success btn-sm" onClick={saveEdit}>Save</button>
                         <button className="btn-secondary btn-sm" onClick={() => setEditing(null)}>Cancel</button>
                       </div>
@@ -434,7 +457,9 @@ export default function Admin() {
                             </span>
                           </div>
                           <div className="list-item-sub">
-                            {ex.duration_minutes} min • {ex.questionCount} questions • {ex.attemptCount} attempts • Limit:{" "}
+                            {ex.duration_minutes} min • Bank: {ex.questionCount} questions • Per student:{" "}
+                            {ex.question_limit > 0 ? ex.question_limit : `Saare (${ex.questionCount})`} •{" "}
+                            {ex.attemptCount} attempts • Limit:{" "}
                             {ex.violation_limit === 0 ? "Band" : ex.violation_limit}
                           </div>
                         </div>
@@ -446,6 +471,7 @@ export default function Admin() {
                               title: ex.title,
                               duration_minutes: String(ex.duration_minutes),
                               violation_limit: String(ex.violation_limit),
+                              question_limit: String(ex.question_limit || 0),
                             })}
                           >
                             Edit
@@ -491,7 +517,14 @@ export default function Admin() {
           </section>
 
           <section className="card">
-            <h2>{currentExam?.title || "Exam"} — Questions ({questions.length})</h2>
+            <h2>
+              {currentExam?.title || "Exam"} — Question Bank ({questions.length})
+              {currentExam?.question_limit > 0 && (
+                <span className="subtle" style={{ marginLeft: 8, fontWeight: "normal", fontSize: 14 }}>
+                  (Har student ko {Math.min(currentExam.question_limit, questions.length)} random sawaal)
+                </span>
+              )}
+            </h2>
             {questions.length === 0 ? (
               <p className="empty-text">Is exam mein abhi koi question nahi hai</p>
             ) : (

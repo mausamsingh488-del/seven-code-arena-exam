@@ -369,6 +369,136 @@ describe("Multiple exams aur violation limit", () => {
   });
 });
 
+describe("Random questions, options aur question_limit", () => {
+  it("invalid question_limit par 400 deta hai", async () => {
+    assert.equal((await call("admin/exams", adminToken, {
+      title: "Bad Limit 1",
+      duration_minutes: 5,
+      question_limit: -1,
+    })).status, 400);
+    assert.equal((await call("admin/exams", adminToken, {
+      title: "Bad Limit 2",
+      duration_minutes: 5,
+      question_limit: 2.5,
+    })).status, 400);
+    assert.equal((await call("admin/exams", adminToken, {
+      title: "Bad Limit 3",
+      duration_minutes: 5,
+      question_limit: 501,
+    })).status, 400);
+  });
+
+  it("order reload par same rehta hai, question_limit aur scoring sahi kaam karte hain", async () => {
+    const created = await call("admin/exams", adminToken, {
+      title: "Random Bank Test",
+      duration_minutes: 10,
+      violation_limit: 5,
+      question_limit: 4,
+    });
+    assert.equal(created.status, 200);
+    const examId = created.data.id;
+
+    // 10 questions aur 4 options each add karo
+    for (let i = 1; i <= 10; i++) {
+      const added = await call("admin/questions", adminToken, {
+        examId,
+        text: `Bank Q${i}`,
+        options: [`Opt${i}_A`, `Opt${i}_B`, `Opt${i}_C`, `Opt${i}_D`],
+        answer: `Opt${i}_B`,
+      });
+      assert.equal(added.status, 200);
+    }
+
+    // Student list mein effective count (4) aur bankCount (10) dikhna chahiye
+    const listBefore = await call("exams", studentToken);
+    const exInfo = listBefore.data.find((e) => e.id === examId);
+    assert.equal(exInfo.questionCount, 4);
+    assert.equal(exInfo.bankCount, 10);
+
+    // 3 students ke orders compare karo (random subset / order check)
+    const tokens = [studentToken];
+    const extraUsers = [];
+    for (let i = 0; i < 2; i++) {
+      const u = "rnd_" + randomBytes(4).toString("hex");
+      const p = randomBytes(12).toString("hex");
+      await call("admin/users", adminToken, { username: u, password: p });
+      const lg = await call("login", "", { username: u, password: p });
+      assert.equal(lg.status, 200);
+      tokens.push(lg.data.token);
+      extraUsers.push(u);
+    }
+
+    const signatures = [];
+    const firstOrders = [];
+    for (const tk of tokens) {
+      const st = await call("start", tk, { examId });
+      assert.equal(st.status, 200);
+      assert.equal(st.data.total, 4);
+      const q1 = await call("questions?examId=" + examId, tk);
+      assert.equal(q1.status, 200);
+      assert.equal(q1.data.length, 4);
+      assert.ok(q1.data.every((q) => !("answer" in q) && q.options.length === 4));
+
+      // Reload simulation: start + questions dobara call karo -> bilkul same order
+      await call("start", tk, { examId });
+      const q2 = await call("questions?examId=" + examId, tk);
+      assert.deepEqual(q2.data, q1.data);
+
+      signatures.push(JSON.stringify(q1.data.map((q) => ({ id: q.id, options: q.options }))));
+      firstOrders.push(q1.data);
+    }
+    assert.ok(new Set(signatures).size > 1, "Students ko alag random order milna chahiye");
+
+    // Admin bank se answer map lo aur verify karo ki sirf assigned 4 sawaal hi score hon
+    const bank = (await call("admin/questions?examId=" + examId, adminToken)).data;
+    const bankMap = new Map(bank.map((q) => [q.id, q]));
+    const assigned = firstOrders[0];
+    const assignedIds = new Set(assigned.map((q) => q.id));
+    const unassigned = bank.filter((q) => !assignedIds.has(q.id));
+    assert.ok(unassigned.length === 6);
+
+    // 2 assigned sahi, 2 assigned galat + saare unassigned sahi bhejo -> score = 2, total = 4
+    const payload = {
+      [assigned[0].id]: bankMap.get(assigned[0].id).answer,
+      [assigned[1].id]: bankMap.get(assigned[1].id).answer,
+      [assigned[2].id]: assigned[2].options.find((o) => o !== bankMap.get(assigned[2].id).answer),
+      [assigned[3].id]: assigned[3].options.find((o) => o !== bankMap.get(assigned[3].id).answer),
+    };
+    for (const uq of unassigned) {
+      payload[uq.id] = uq.answer;
+    }
+
+    const saved = await call("save", studentToken, { examId, answers: payload });
+    assert.equal(saved.status, 200);
+    const reloaded = await call("start", studentToken, { examId });
+    assert.equal(Object.keys(reloaded.data.answers).length, 4);
+
+    const submitted = await call("submit", studentToken, { examId, answers: payload });
+    assert.equal(submitted.status, 200);
+    assert.equal(submitted.data.score, 2);
+    assert.equal(submitted.data.total, 4);
+
+    const rep = await call("admin/report?examId=" + examId, adminToken);
+    const stuRow = rep.data.students.find((s) => s.username === studentUser);
+    assert.equal(stuRow.score, 2);
+    assert.equal(stuRow.total, 4);
+    assert.equal(rep.data.totalQuestions, 10);
+
+    // question_limit badha kar bank se bada karo (e.g. 50) -> naya student saare 10 paaye, purane ka 4 safe
+    await call("admin/exams/update", adminToken, { id: examId, question_limit: 50 });
+    const fullUser = "full_" + randomBytes(4).toString("hex");
+    const fullPass = randomBytes(12).toString("hex");
+    await call("admin/users", adminToken, { username: fullUser, password: fullPass });
+    const fullLogin = await call("login", "", { username: fullUser, password: fullPass });
+    await call("start", fullLogin.data.token, { examId });
+    const fullQs = await call("questions?examId=" + examId, fullLogin.data.token);
+    assert.equal(fullQs.data.length, 10);
+
+    const oldReload = await call("questions?examId=" + examId, studentToken);
+    assert.deepEqual(oldReload.data, assigned);
+  });
+});
+
 describe("Database migration (idempotent)", () => {
   it("purani schema ko do baar migrate karne par bhi data safe rehta hai", () => {
     const legacy = new DatabaseSync(legacyDbPath);
@@ -402,6 +532,7 @@ describe("Database migration (idempotent)", () => {
     assert.equal(exams[0].duration_minutes, 5);
     assert.equal(exams[0].active, 1);
     assert.equal(exams[0].violation_limit, 5);
+    assert.equal(exams[0].question_limit, 0);
 
     assert.equal(migrated.prepare("SELECT COUNT(*) as c FROM users").get().c, 1);
     assert.equal(migrated.prepare("SELECT COUNT(*) as c FROM questions WHERE exam_id = ?").get(exams[0].id).c, 1);
@@ -415,6 +546,7 @@ describe("Database migration (idempotent)", () => {
     assert.ok(attCols.some((c) => c.name === "violation_count"));
     assert.ok(attCols.some((c) => c.name === "auto_submitted"));
     assert.ok(attCols.some((c) => c.name === "last_violation_at"));
+    assert.ok(attCols.some((c) => c.name === "question_order"));
     migrated.close();
   });
 });

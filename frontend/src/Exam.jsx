@@ -238,6 +238,7 @@ export default function Exam() {
                     <div className="list-item-title">{ex.title}</div>
                     <div className="list-item-sub">
                       {ex.duration_minutes} min • {ex.questionCount} questions
+                      {ex.bankCount > ex.questionCount ? ` (${ex.bankCount} mein se)` : ""}
                       {ex.violation_limit > 0 ? ` • Max ${ex.violation_limit} violations` : " • Limit band"}
                       {ex.score !== null && ` • Score: ${ex.score}/${ex.total}`}
                     </div>
@@ -269,12 +270,13 @@ export default function Exam() {
       <div className="card narrow-card">
         <h1>{selected.title}</h1>
         <p>
-          Duration: {selected.duration_minutes} min • Questions: {selected.questionCount}.{" "}
+          Duration: {selected.duration_minutes} min • Questions: {selected.questionCount}
+          {selected.bankCount > selected.questionCount ? ` (${selected.bankCount} mein se random)` : ""}.{" "}
           {selected.violation_limit > 0
             ? `Violation limit: ${selected.violation_limit} (limit cross hone par auto-submit).`
             : "Violation limit band hai."}
         </p>
-        <p>Exam mein camera aur screen share on rahenge. Tab badalna record hoga.</p>
+        <p>Har student ko questions aur options random order mein milenge. Exam mein camera aur screen share on rahenge.</p>
         <div className="btn-group" style={{ marginTop: 16 }}>
           <button className={screen ? "btn-success" : "btn-secondary"} onClick={shareScreen}>
             {screen ? "Screen shared ✓" : "Screen share karo"}
