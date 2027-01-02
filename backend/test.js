@@ -41,6 +41,21 @@ async function call(url, token, body, extraHeaders = {}) {
   return { status: res.status, data };
 }
 
+async function markCameraReady(token, examId) {
+  const res = await call("camera-ready", token, {
+    examId,
+    cameraOn: true,
+    faceDetectionReady: true,
+  });
+  assert.equal(res.status, 200);
+  return res;
+}
+
+async function startWithCamera(token, examId) {
+  await markCameraReady(token, examId);
+  return call("start", token, { examId });
+}
+
 async function waitForServer() {
   for (let i = 0; i < 40; i++) {
     try {
@@ -118,6 +133,8 @@ describe("Login aur access control", () => {
     assert.equal((await call("admin/exams", studentToken)).status, 403);
     assert.equal((await call("admin/questions?examId=1", studentToken)).status, 403);
     assert.equal((await call("admin/users", studentToken)).status, 403);
+    assert.equal((await call("admin/camera-exempt", studentToken, { username: studentUser, examId: 1, reason: "test" })).status, 403);
+    assert.equal((await call("admin/camera-exempt/revoke", studentToken, { username: studentUser, examId: 1 })).status, 403);
     assert.equal((await call("admin/reset", studentToken, { username: studentUser, examId: 1 })).status, 403);
   });
 
@@ -132,7 +149,7 @@ describe("Login aur access control", () => {
   });
 
   it("start karne ke baad student ko questions milte hain par answer nahi dikhta", async () => {
-    const start1 = await call("start", studentToken, { examId: 1 });
+    const start1 = await startWithCamera(studentToken, 1);
     assert.equal(start1.status, 200);
 
     const qs = await call("questions?examId=1", studentToken);
@@ -184,7 +201,7 @@ describe("Exam save, submit aur time khatam hone par lock", () => {
     const q1 = adminQs.data[0];
     const q2 = adminQs.data[1];
 
-    await call("start", login.data.token, { examId: 1 });
+    await startWithCamera(login.data.token, 1);
     // Sirf q1 sahi save karo
     await call("save", login.data.token, { examId: 1, answers: { [q1.id]: q1.answer } });
 
@@ -245,7 +262,7 @@ describe("Multiple exams aur violation limit", () => {
     // Start se pehle student ko questions nahi milne chahiye (403)
     assert.equal((await call("questions?examId=" + examId, studentToken)).status, 403);
 
-    const start = await call("start", studentToken, { examId });
+    const start = await startWithCamera(studentToken, examId);
     assert.equal(start.status, 200);
     assert.equal(start.data.title, "HTML Basics");
     assert.ok(start.data.timeLeft > 170 && start.data.timeLeft <= 180);
@@ -323,7 +340,7 @@ describe("Multiple exams aur violation limit", () => {
       violation_limit: 0,
     });
     const examId = created.data.id;
-    await call("start", studentToken, { examId });
+    await startWithCamera(studentToken, examId);
     const ev = await call("event", studentToken, { examId, what: "Tab chhoda" });
     assert.equal(ev.data.counted, true);
     assert.equal(ev.data.violations, 1);
@@ -436,7 +453,7 @@ describe("Random questions, options aur question_limit", () => {
     const signatures = [];
     const firstOrders = [];
     for (const tk of tokens) {
-      const st = await call("start", tk, { examId });
+      const st = await startWithCamera(tk, examId);
       assert.equal(st.status, 200);
       assert.equal(st.data.total, 4);
       const q1 = await call("questions?examId=" + examId, tk);
@@ -495,7 +512,7 @@ describe("Random questions, options aur question_limit", () => {
     const fullPass = randomBytes(12).toString("hex");
     await call("admin/users", adminToken, { username: fullUser, password: fullPass });
     const fullLogin = await call("login", "", { username: fullUser, password: fullPass });
-    await call("start", fullLogin.data.token, { examId });
+    await startWithCamera(fullLogin.data.token, examId);
     const fullQs = await call("questions?examId=" + examId, fullLogin.data.token);
     assert.equal(fullQs.data.length, 10);
 
@@ -528,7 +545,7 @@ describe("Single active login per student", () => {
     assert.equal(login1.status, 200);
     const token1 = login1.data.token;
 
-    const start1 = await call("start", token1, { examId });
+    const start1 = await startWithCamera(token1, examId);
     assert.equal(start1.status, 200);
     const qs1 = await call("questions?examId=" + examId, token1);
     const savedAnswers = { [qs1.data[0].id]: "2" };
@@ -609,7 +626,7 @@ describe("Bug fixes regression checks", () => {
     await call("admin/questions", adminToken, { examId, text: "Q1", options: ["A", "B"], answer: "A" });
     await call("admin/questions", adminToken, { examId, text: "Q2", options: ["C", "D"], answer: "D" });
 
-    await call("start", lg.data.token, { examId });
+    await startWithCamera(lg.data.token, examId);
     const qs = (await call("questions?examId=" + examId, lg.data.token)).data;
     const q1 = qs.find((q) => q.text === "Q1");
     await call("save", lg.data.token, { examId, answers: { [q1.id]: "A" } });
@@ -642,7 +659,7 @@ describe("Bug fixes regression checks", () => {
     await call("admin/questions", adminToken, { examId, text: "Original Q1", options: ["Yes", "No"], answer: "Yes" });
     await call("admin/questions", adminToken, { examId, text: "Original Q2", options: ["Red", "Blue"], answer: "Blue" });
 
-    await call("start", lg.data.token, { examId });
+    await startWithCamera(lg.data.token, examId);
     const beforeQs = (await call("questions?examId=" + examId, lg.data.token)).data;
     const q1 = beforeQs.find((q) => q.text === "Original Q1");
     const q2 = beforeQs.find((q) => q.text === "Original Q2");
@@ -717,7 +734,7 @@ describe("Bug fixes regression checks", () => {
 
     await call("admin/users", adminToken, { username: sameName, password: pass1 });
     const lg1 = await call("login", "", { username: sameName, password: pass1 });
-    await call("start", lg1.data.token, { examId: 1 });
+    await startWithCamera(lg1.data.token, 1);
     await call("event", lg1.data.token, { examId: 1, what: "Tab chhoda" });
 
     // Student delete karo -> purane logs DB mein safe par user deleted
@@ -736,6 +753,82 @@ describe("Bug fixes regression checks", () => {
     assert.ok(deletedRow);
     assert.equal(deletedRow.logs.length, 1);
     assert.equal(deletedRow.logs[0].what, "Tab chhoda");
+  });
+});
+
+describe("Camera aur face detection gate + admin chhoot", () => {
+  it("camera aur face detection ke bina exam start 403 hota hai, chhoot aur valid check se khulta hai", async () => {
+    const u1 = "cam_" + randomBytes(4).toString("hex");
+    const u2 = "exm_" + randomBytes(4).toString("hex");
+    const p1 = randomBytes(12).toString("hex");
+    const p2 = randomBytes(12).toString("hex");
+    await call("admin/users", adminToken, { username: u1, password: p1 });
+    await call("admin/users", adminToken, { username: u2, password: p2 });
+    const t1 = (await call("login", "", { username: u1, password: p1 })).data.token;
+    const t2 = (await call("login", "", { username: u2, password: p2 })).data.token;
+
+    const created = await call("admin/exams", adminToken, {
+      title: "Camera Gate Exam",
+      duration_minutes: 5,
+      violation_limit: 2,
+    });
+    const examId = created.data.id;
+    await call("admin/questions", adminToken, { examId, text: "Test?", options: ["A", "B"], answer: "A" });
+
+    // 1. Bina camera-ready ya chhoot ke start blocked
+    assert.equal((await call("start", t1, { examId })).status, 403);
+    assert.equal((await call("camera-ready", t1, { examId, cameraOn: true, faceDetectionReady: false })).status, 400);
+    assert.equal((await call("camera-ready", t1, { examId, cameraOn: false, faceDetectionReady: true })).status, 400);
+    assert.equal((await call("start", t1, { examId })).status, 403);
+
+    // 2. Expired camera check -> start blocked
+    await markCameraReady(t1, examId);
+    const testDb = new DatabaseSync(dbPath);
+    testDb.prepare("UPDATE camera_checks SET checked_at = ? WHERE username = ? AND exam_id = ?")
+      .run(Date.now() - 5 * 60 * 1000, u1, examId);
+    testDb.close();
+    assert.equal((await call("start", t1, { examId })).status, 403);
+
+    // 3. Valid camera check -> start 200; reload after expiry still allowed
+    assert.equal((await startWithCamera(t1, examId)).status, 200);
+    const testDb2 = new DatabaseSync(dbPath);
+    testDb2.prepare("UPDATE camera_checks SET checked_at = ? WHERE username = ? AND exam_id = ?")
+      .run(Date.now() - 5 * 60 * 1000, u1, examId);
+    testDb2.close();
+    assert.equal((await call("start", t1, { examId })).status, 200);
+
+    // 4. Admin chhoot validation aur non-violation log
+    assert.equal((await call("admin/camera-exempt", adminToken, { username: u2, examId, reason: "a" })).status, 400);
+    assert.equal((await call("admin/camera-exempt", adminToken, {
+      username: u2,
+      examId,
+      reason: "Student ka webcam kharab hai",
+    })).status, 200);
+
+    const exList = (await call("exams", t2)).data;
+    const exInfo = exList.find((e) => e.id === examId);
+    assert.equal(exInfo.cameraExempt, true);
+    assert.equal(exInfo.cameraExemptReason, "Student ka webcam kharab hai");
+
+    // Bina camera check ke bhi exempt student start kar sake
+    assert.equal((await call("start", t2, { examId })).status, 200);
+
+    const rep = (await call("admin/report?examId=" + examId, adminToken)).data;
+    const row2 = rep.students.find((s) => s.username === u2);
+    assert.equal(row2.cameraExempt, true);
+    assert.equal(row2.violations, 0);
+    const grantLog = row2.logs.find((l) => l.what.startsWith("Camera chhoot di gayi"));
+    assert.ok(grantLog);
+    assert.equal(grantLog.isViolation, false);
+
+    // 5. Reset + revoke ke baad dobara camera zaroori
+    await call("admin/reset", adminToken, { username: u2, examId });
+    await call("admin/camera-exempt/revoke", adminToken, { username: u2, examId });
+    assert.equal((await call("start", t2, { examId })).status, 403);
+    const repAfter = (await call("admin/report?examId=" + examId, adminToken)).data;
+    const row2After = repAfter.students.find((s) => s.username === u2);
+    assert.equal(row2After.cameraExempt, false);
+    assert.ok(row2After.logs.some((l) => l.what.startsWith("Camera chhoot hatai gayi") && !l.isViolation));
   });
 });
 

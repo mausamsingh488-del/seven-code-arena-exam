@@ -13,6 +13,7 @@ const MAX_TRIES = 5;
 const LOCK_TIME = 5 * 60 * 1000;
 const VIOLATION_COOLDOWN_MS = 4000; // ek hi ghatna (tab + fullscreen) ko do baar na gino
 const EXPIRE_SWEEP_MS = 30 * 1000;
+const CAMERA_CHECK_TTL_MS = 2 * 60 * 1000; // start se pehle 2 min ke andar live camera + face check valid
 const fails = new Map(); // galat login ki ginti (naam + IP)
 
 function getClientIp(req) {
@@ -30,9 +31,11 @@ function cleanupExpiredFails(now = Date.now()) {
 }
 
 const NON_VIOLATIONS = new Set(["Wapas aaya", "Fullscreen on", "Chehra wapas theek"]);
+const NON_VIOLATION_PREFIXES = ["Camera chhoot di gayi", "Camera chhoot hatai gayi"];
 const isViolation = (what) => {
   const clean = String(what || "").trim();
-  return clean.length > 0 && !NON_VIOLATIONS.has(clean);
+  if (!clean || NON_VIOLATIONS.has(clean)) return false;
+  return !NON_VIOLATION_PREFIXES.some((prefix) => clean.startsWith(prefix));
 };
 
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T/;
@@ -71,6 +74,19 @@ if (getTotalQuestionsCount() === 0) {
 
 const getAttempt = (name, examId) =>
   db.prepare("SELECT * FROM attempts WHERE username = ? AND exam_id = ?").get(name, Number(examId));
+const getCameraExemption = (name, examId) =>
+  db.prepare("SELECT * FROM camera_exemptions WHERE username = ? AND exam_id = ?").get(name, Number(examId));
+const getCameraCheck = (name, examId) =>
+  db.prepare("SELECT * FROM camera_checks WHERE username = ? AND exam_id = ?").get(name, Number(examId));
+const hasValidCameraCheck = (name, examId) => {
+  const check = getCameraCheck(name, examId);
+  return Boolean(
+    check &&
+    check.camera_ok === 1 &&
+    check.face_ok === 1 &&
+    Date.now() - Number(check.checked_at || 0) <= CAMERA_CHECK_TTL_MS
+  );
+};
 const isLate = (a) => Date.now() > a.ends + 5000;
 
 function shuffle(items) {
@@ -255,6 +271,7 @@ app.get("/api/exams", (req, res) => {
   const list = exams.map((ex) => {
     const bankCount = db.prepare("SELECT COUNT(*) as c FROM questions WHERE exam_id = ?").get(ex.id).c;
     const attempt = getAttempt(req.user.username, ex.id);
+    const exemption = getCameraExemption(req.user.username, ex.id);
     const effectiveCount = getAttemptTotal(ex.id, attempt, bankCount, ex.question_limit);
     return {
       id: ex.id,
@@ -264,6 +281,8 @@ app.get("/api/exams", (req, res) => {
       question_limit: ex.question_limit || 0,
       bankCount,
       questionCount: effectiveCount,
+      cameraExempt: Boolean(exemption),
+      cameraExemptReason: exemption?.reason || null,
       status: getAttemptStatus(attempt),
       score: attempt ? attempt.score : null,
       total: effectiveCount,
@@ -272,6 +291,26 @@ app.get("/api/exams", (req, res) => {
     };
   });
   res.json(list);
+});
+
+app.post("/api/camera-ready", (req, res) => {
+  const examId = Number(req.body?.examId || defaultExamId);
+  const exam = getExam(examId);
+  if (!exam) return res.status(404).json({ error: "Exam nahi mila" });
+  const attempt = getAttempt(req.user.username, examId);
+  if (req.user.role !== "admin" && !exam.active && !attempt) {
+    return res.status(403).json({ error: "Yeh exam band hai" });
+  }
+  const cameraOn = req.body?.cameraOn === true;
+  const faceReady = req.body?.faceDetectionReady === true;
+  if (!cameraOn || !faceReady) {
+    return res.status(400).json({ error: "Camera aur face detection dono chalu hone chahiye" });
+  }
+  db.prepare(`
+    INSERT OR REPLACE INTO camera_checks (username, exam_id, camera_ok, face_ok, checked_at)
+    VALUES (?, ?, 1, 1, ?)
+  `).run(req.user.username, examId, Date.now());
+  res.json({ ready: true, expiresInSec: Math.round(CAMERA_CHECK_TTL_MS / 1000) });
 });
 
 app.get("/api/questions", (req, res) => {
@@ -300,6 +339,14 @@ app.post("/api/start", (req, res) => {
   let a = finalizeAttemptIfExpired(getAttempt(name, examId));
   if (!a) {
     if (!exam.active) return res.status(403).json({ error: "Yeh exam band hai" });
+    if (req.user.role !== "admin") {
+      const exemption = getCameraExemption(name, examId);
+      if (!exemption && !hasValidCameraCheck(name, examId)) {
+        return res.status(403).json({
+          error: "Exam shuru karne se pehle camera aur face detection chalu karo (ya admin se chhoot lo)",
+        });
+      }
+    }
     const ends = Date.now() + exam.duration_minutes * 60 * 1000;
     const { order, snapshot } = buildQuestionOrderAndSnapshot(examId, exam.question_limit);
     db.prepare(`
@@ -482,6 +529,10 @@ app.get("/api/admin/report", (req, res) => {
   const attempts = db
     .prepare("SELECT username, score, violation_count, auto_submitted, question_order, question_snapshot FROM attempts WHERE exam_id = ?")
     .all(examId);
+  const exemptions = db
+    .prepare("SELECT username, reason, granted_by, granted_at FROM camera_exemptions WHERE exam_id = ?")
+    .all(examId);
+  const exemptionMap = new Map(exemptions.map((ex) => [ex.username, ex]));
   const rawEvents = db.prepare("SELECT * FROM logs WHERE exam_id = ? ORDER BY id DESC").all(examId);
   const totalQuestions = getQuestions(examId).length;
 
@@ -518,6 +569,7 @@ app.get("/api/admin/report", (req, res) => {
 
   const students = [...rowsMap.values()].map((row) => {
     const attempt = row.deleted ? null : attemptMap.get(row.username);
+    const exemption = row.deleted ? null : exemptionMap.get(row.username);
     const userLogs = row.logs;
     const attemptViolations = attempt ? (attempt.violation_count || 0) : 0;
     const totalViolationLogs = userLogs.filter((e) => e.isViolation).length;
@@ -532,6 +584,10 @@ app.get("/api/admin/report", (req, res) => {
       attemptViolations,
       totalViolationLogs,
       autoSubmitted: Boolean(attempt?.auto_submitted),
+      cameraExempt: Boolean(exemption),
+      cameraExemptReason: exemption?.reason || null,
+      cameraExemptBy: exemption?.granted_by || null,
+      cameraExemptAt: exemption?.granted_at || null,
       status: row.deleted ? "deleted" : getAttemptStatus(attempt),
       logs: userLogs,
     };
@@ -541,11 +597,51 @@ app.get("/api/admin/report", (req, res) => {
   res.json({ exam, results, events, students, totalQuestions });
 });
 
+app.post("/api/admin/camera-exempt", (req, res) => {
+  const username = String(req.body?.username || "").trim();
+  const examId = Number(req.body?.examId || defaultExamId);
+  const reason = String(req.body?.reason || "").trim();
+
+  if (!getExam(examId)) return res.status(404).json({ error: "Exam nahi mila" });
+  const user = db.prepare("SELECT username, role, user_id FROM users WHERE username = ?").get(username);
+  if (!user || user.role !== "student") return res.status(404).json({ error: "Student nahi mila" });
+  if (reason.length < 3 || reason.length > 300) {
+    return res.status(400).json({ error: "Chhoot ki wajah likhna zaroori hai (3 se 300 akshar)" });
+  }
+
+  const nowText = formatIST();
+  db.prepare(`
+    INSERT OR REPLACE INTO camera_exemptions (username, exam_id, reason, granted_by, granted_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(username, examId, reason, req.user.username, nowText);
+
+  db.prepare("INSERT INTO logs (username, exam_id, what, time, user_id) VALUES (?, ?, ?, ?, ?)")
+    .run(username, examId, `Camera chhoot di gayi (${req.user.username}): ${reason}`, nowText, user.user_id);
+  res.json({ done: true });
+});
+
+app.post("/api/admin/camera-exempt/revoke", (req, res) => {
+  const username = String(req.body?.username || "").trim();
+  const examId = Number(req.body?.examId || defaultExamId);
+
+  if (!getExam(examId)) return res.status(404).json({ error: "Exam nahi mila" });
+  const user = db.prepare("SELECT username, role, user_id FROM users WHERE username = ?").get(username);
+  db.prepare("DELETE FROM camera_exemptions WHERE username = ? AND exam_id = ?").run(username, examId);
+  db.prepare("DELETE FROM camera_checks WHERE username = ? AND exam_id = ?").run(username, examId);
+
+  if (user && user.role === "student") {
+    db.prepare("INSERT INTO logs (username, exam_id, what, time, user_id) VALUES (?, ?, ?, ?, ?)")
+      .run(username, examId, `Camera chhoot hatai gayi (${req.user.username})`, formatIST(), user.user_id);
+  }
+  res.json({ done: true });
+});
+
 app.post("/api/admin/reset", (req, res) => {
   const username = String(req.body?.username || "");
   const examId = Number(req.body?.examId || defaultExamId);
   // Sirf attempt delete hota hai (ginti 0 ho jati hai); purane logs safe rehte hain
   db.prepare("DELETE FROM attempts WHERE username = ? AND exam_id = ?").run(username, examId);
+  db.prepare("DELETE FROM camera_checks WHERE username = ? AND exam_id = ?").run(username, examId);
   res.json({ done: true });
 });
 
@@ -601,7 +697,7 @@ app.post("/api/admin/users/delete", (req, res) => {
   const name = String(req.body?.username || "");
   const user = db.prepare("SELECT role FROM users WHERE username = ?").get(name);
   if (user?.role !== "student") return res.status(400).json({ error: "Student nahi mila" });
-  for (const table of ["tokens", "attempts", "users"]) {
+  for (const table of ["tokens", "attempts", "camera_checks", "camera_exemptions", "users"]) {
     db.prepare(`DELETE FROM ${table} WHERE username = ?`).run(name);
   }
   res.json({ done: true });

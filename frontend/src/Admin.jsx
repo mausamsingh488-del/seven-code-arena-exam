@@ -69,6 +69,7 @@ export default function Admin() {
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState("violations-desc");
   const [expanded, setExpanded] = useState(null);
+  const [exemptReasons, setExemptReasons] = useState({});
 
   async function loadExamData(id) {
     const [rep, qs] = await Promise.all([
@@ -199,6 +200,32 @@ export default function Admin() {
     }
   }
 
+  async function grantExemption(username) {
+    const reason = String(exemptReasons[username] || "").trim();
+    try {
+      await api("admin/camera-exempt", { username, examId, reason });
+      setExemptReasons((prev) => ({ ...prev, [username]: "" }));
+      setMsgType("success");
+      setMessage(username + " ko camera/face check se chhoot mil gayi ✓");
+      await load(examId);
+    } catch (e) {
+      setMsgType("error");
+      setMessage(e.message);
+    }
+  }
+
+  async function revokeExemption(username) {
+    try {
+      await api("admin/camera-exempt/revoke", { username, examId });
+      setMsgType("success");
+      setMessage(username + " ki camera chhoot hata di gayi");
+      await load(examId);
+    } catch (e) {
+      setMsgType("error");
+      setMessage(e.message);
+    }
+  }
+
   const currentExam = exams.find((e) => e.id === examId) || report.exam;
   const query = search.trim().toLowerCase();
   const reportRows = (report.students || [])
@@ -303,6 +330,11 @@ export default function Admin() {
                         <span className="report-arrow">{isOpen ? "▼" : "▶"}</span>
                         <strong>{s.username}</strong>
                         {s.deleted && <span className="badge" style={{ marginLeft: 6 }}>Deleted</span>}
+                        {s.cameraExempt && (
+                          <span className="badge warn" style={{ marginLeft: 6 }} title={s.cameraExemptReason || ""}>
+                            Camera chhoot
+                          </span>
+                        )}
                       </div>
                       <div className="report-cell">
                         <span className={statusClass(s.status)}>{s.status}</span>
@@ -332,6 +364,39 @@ export default function Admin() {
 
                     {isOpen && (
                       <div className="report-logs">
+                        {!s.deleted && (
+                          <div style={{ marginBottom: 14, paddingBottom: 12, borderBottom: "1px solid var(--border, #e5e7eb)" }}>
+                            <h3>Camera / Face Check Chhoot</h3>
+                            {s.cameraExempt ? (
+                              <div className="form-row" style={{ alignItems: "center", justifyContent: "space-between" }}>
+                                <span className="subtle">
+                                  Chhoot chalu hai — Wajah: <strong>{s.cameraExemptReason}</strong>{" "}
+                                  ({s.cameraExemptBy}, {s.cameraExemptAt})
+                                </span>
+                                <button className="btn-danger btn-sm" onClick={() => revokeExemption(s.username)}>
+                                  Chhoot hatao
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="form-row">
+                                <input
+                                  placeholder="Chhoot ki wajah likho (e.g. Webcam kharab hai)"
+                                  value={exemptReasons[s.username] || ""}
+                                  onChange={(e) =>
+                                    setExemptReasons((prev) => ({ ...prev, [s.username]: e.target.value }))
+                                  }
+                                />
+                                <button
+                                  className="btn-warn btn-sm"
+                                  onClick={() => grantExemption(s.username)}
+                                  disabled={!String(exemptReasons[s.username] || "").trim()}
+                                >
+                                  Chhoot do
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
                         <h3>Logs ({s.logs.length})</h3>
                         {s.logs.length === 0 ? (
                           <p className="subtle">Is student ka koi log nahi hai.</p>

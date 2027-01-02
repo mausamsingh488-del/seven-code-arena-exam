@@ -206,6 +206,7 @@ flowchart TD
     - `1` face → `"ok"` (`"Chehra theek ✓"`)
   - **Noise filter (debounce):** Jab wahi state **lagataar 3 baar** (`count === 3`, yaani ~3 second) aaye aur `last` se alag ho, tabhi `onEventRef.current` call hota hai (`"ok"` hone par `"Chehra wapas theek"`).
   - Cleanup par timer band, `detector.close()`, aur camera tracks stop kiye jate hain.
+  - Pre-exam gate: naya attempt shuru karne se pehle `Webcam.jsx` camera aur MediaPipe face detection start karke `POST /api/camera-ready` call karta hai (`CAMERA_CHECK_TTL_MS = 2 min`). Bina valid check ya admin chhoot (`camera_exemptions`) ke `POST /api/start` `403` deta hai. Admin Report tab se wajah (3–300 akshar) likh kar chhoot de/hata sakta hai (non-violation log banta hai).
 
 ### 4.7 Violations aur Deduplication
 - **Files & Functions:**
@@ -351,6 +352,9 @@ Auth header (except `/api/login`): `Authorization: Bearer <token>`
 | `GET` | `/api/exams` | Logged-in user | Sirf `active = 1` exams list (`id`, `title`, `duration_minutes`, `violation_limit`, `questionCount`, `status`, `score`, `total`, `autoSubmitted`, `timeLeft`) |
 | `GET` | `/api/questions?examId=...` | Logged-in user (admin ya started attempt wala student) | Exam ke questions **bina `answer`** field ke; non-admin ke liye band exam + no attempt par `403 "Yeh exam band hai"` aur bina start kiye `403 "Pehle exam shuru karo"` |
 | `POST` | `/api/start` | Logged-in user | Attempt banati/reload karti hai; server-side `ends` tay karti hai; returns `{ examId, title, duration_minutes, violationLimit, violationCount, timeLeft, answers, result }` |
+| `POST` | `/api/camera-ready` | Logged-in user | Pre-exam camera + MediaPipe face detection readiness save karti hai (`2 min` TTL) |
+| `POST` | `/api/admin/camera-exempt` | Sirf `admin` | `{ username, examId, reason }` se camera/face check chhoot (non-violation log) |
+| `POST` | `/api/admin/camera-exempt/revoke` | Sirf `admin` | Camera/face check chhoot aur saved `camera_checks` hata deti hai (non-violation log) |
 | `POST` | `/api/save` | Logged-in user | Active aur non-late attempt ke `answers` JSON save karti hai; submit/late par `400 { saved: false }` |
 | `POST` | `/api/submit` | Logged-in user | Attempt grade karti hai (late hone par last saved `a.answers` se); double-submit par wahi score; returns `{ score, total, autoSubmitted }` |
 | `POST` | `/api/event` | Logged-in user | Event `logs` mein India time (`Asia/Kolkata` IST) ke saath save karti hai; violation + 4s cooldown + `limit > 0` par `violation_count` badhati hai; limit cross par last saved answers se auto-submit |
@@ -409,7 +413,7 @@ node create-user.js <student-name> <strong-password> student
 npm test        # root se -> cd backend && npm test -> node --test test.js
 ```
 
-`backend/test.js` ke 7 suites (**21 tests**) cover karte hain: login/lockout (`username + IP`), logout token DB delete, single active login + `"Doosri jagah se login"` log, 401/403, `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen `question_snapshot`, server auto-scoring on expiry, multiple exams, `violation_limit = 0` counting + auto-submit off, 4s dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
+`backend/test.js` ke 8 suites (**22 tests**) cover karte hain: login/lockout (`username + IP`), logout token DB delete, single active login + `"Doosri jagah se login"` log, 401/403, pre-exam camera/face gate + admin chhoot (`camera_exemptions`), `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen `question_snapshot`, server auto-scoring on expiry, multiple exams, `violation_limit = 0` counting + auto-submit off, 4s dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
 
 Test apna temporary `DB_PATH` (`os.tmpdir()`), random port (`5055–5454`), aur random passwords use karta hai — asli `exam.db` ko touch nahi karta.
 

@@ -16,6 +16,22 @@ db.exec(`
     violation_limit INTEGER NOT NULL DEFAULT 5,
     question_limit INTEGER NOT NULL DEFAULT 0
   );
+  CREATE TABLE IF NOT EXISTS camera_checks (
+    username TEXT NOT NULL,
+    exam_id INTEGER NOT NULL,
+    camera_ok INTEGER NOT NULL DEFAULT 0,
+    face_ok INTEGER NOT NULL DEFAULT 0,
+    checked_at INTEGER NOT NULL,
+    PRIMARY KEY (username, exam_id)
+  );
+  CREATE TABLE IF NOT EXISTS camera_exemptions (
+    username TEXT NOT NULL,
+    exam_id INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    granted_by TEXT NOT NULL,
+    granted_at TEXT NOT NULL,
+    PRIMARY KEY (username, exam_id)
+  );
 `);
 
 function hasColumn(table, column) {

@@ -29,6 +29,8 @@ export default function Exam() {
   const [warning, setWarning] = useState("");
   const [violationInfo, setViolationInfo] = useState({ count: 0, limit: 0 });
   const [screen, setScreen] = useState(null);
+  const [cameraState, setCameraState] = useState({ camera: false, faceDetector: false, faceOk: false, error: "" });
+  const [cameraCheckSynced, setCameraCheckSynced] = useState(false);
   const [current, setCurrent] = useState(0); // kaunsa question khula hai
   const [marked, setMarked] = useState({}); // review wale
 
@@ -89,6 +91,8 @@ export default function Exam() {
     setResult(null);
     setTimeLeft(null);
     setScreen(null);
+    setCameraState({ camera: false, faceDetector: false, faceOk: false, error: "" });
+    setCameraCheckSynced(false);
     setCurrent(0);
     setMarked({});
     setMessage("");
@@ -99,6 +103,8 @@ export default function Exam() {
 
   function chooseExam(ex) {
     setSelected(ex);
+    setCameraState({ camera: false, faceDetector: false, faceOk: false, error: "" });
+    setCameraCheckSynced(false);
     setMessage("");
     setWarning("");
     if (ex.status === "submit ho gaya" || ex.status === "auto-submit") {
@@ -106,6 +112,47 @@ export default function Exam() {
       setResult({ score: ex.score, total: ex.total, autoSubmitted: ex.autoSubmitted });
     }
   }
+
+  async function refreshSelectedStatus() {
+    if (!selected) return;
+    try {
+      const list = await api("exams");
+      setExams(list);
+      const updated = list.find((ex) => ex.id === selected.id);
+      if (updated) {
+        setSelected(updated);
+        setMessage(updated.cameraExempt ? "Admin chhoot mil gayi ✓" : "Status refresh ho gaya");
+      }
+    } catch (e) {
+      setMessage(e.message);
+    }
+  }
+
+  useEffect(() => {
+    if (!selected || exam) return;
+    if (!cameraState.camera || !cameraState.faceDetector) {
+      return;
+    }
+    let cancelled = false;
+    const syncReady = async () => {
+      try {
+        await api("camera-ready", {
+          examId: selected.id,
+          cameraOn: true,
+          faceDetectionReady: true,
+        });
+        if (!cancelled) setCameraCheckSynced(true);
+      } catch {
+        if (!cancelled) setCameraCheckSynced(false);
+      }
+    };
+    syncReady();
+    const id = setInterval(syncReady, 60_000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [selected, exam, cameraState.camera, cameraState.faceDetector]);
 
   async function shareScreen() {
     setPopupBusy(true);
@@ -268,6 +315,10 @@ export default function Exam() {
   }
 
   if (!exam) {
+    const isResuming = selected.status === "chal raha hai";
+    const cameraReady = cameraState.camera && cameraState.faceDetector && cameraCheckSynced;
+    const canStart = Boolean(screen) && (isResuming || selected.cameraExempt || cameraReady);
+
     return (
       <div className="card narrow-card">
         <h1>{selected.title}</h1>
@@ -276,16 +327,57 @@ export default function Exam() {
           {selected.bankCount > selected.questionCount ? ` (${selected.bankCount} mein se random)` : ""}.{" "}
           {selected.violation_limit > 0
             ? `Violation limit: ${selected.violation_limit} (limit cross hone par auto-submit).`
-            : "Violation limit band hai."}
+            : "Violation limit band hai (violations phir bhi record honge)."}
         </p>
-        <p>Har student ko questions aur options random order mein milenge. Exam mein camera aur screen share on rahenge.</p>
+        <p>
+          Har student ko questions aur options random order mein milenge. Exam shuru karne se pehle{" "}
+          <strong>Entire Screen share</strong>, <strong>camera</strong> aur <strong>face detection</strong>{" "}
+          chalu hona zaroori hai.
+        </p>
+
+        {selected.cameraExempt ? (
+          <p className="msg success" style={{ marginTop: 12 }}>
+            Admin ne aapko camera/face check se chhoot di hai. Wajah: {selected.cameraExemptReason}
+          </p>
+        ) : (
+          <div style={{ marginTop: 14 }}>
+            <Webcam
+              onPermission={setPopupBusy}
+              onReady={(st) => {
+                setCameraState({
+                  camera: Boolean(st.camera),
+                  faceDetector: Boolean(st.faceDetector),
+                  faceOk: Boolean(st.faceOk),
+                  error: st.error || "",
+                });
+                if (!st.camera || !st.faceDetector) {
+                  setCameraCheckSynced(false);
+                }
+              }}
+            />
+            {cameraState.error && (
+              <p className="msg warn" style={{ marginTop: 8 }}>
+                {cameraState.error}. Camera/face detection na chale to admin se wajah bata kar chhoot maang sakte hain.
+              </p>
+            )}
+          </div>
+        )}
+
         <div className="btn-group" style={{ marginTop: 16 }}>
           <button className={screen ? "btn-success" : "btn-secondary"} onClick={shareScreen}>
             {screen ? "Screen shared ✓" : "Screen share karo"}
           </button>
-          <button onClick={start} disabled={!screen}>Exam shuru karo</button>
+          <button onClick={start} disabled={!canStart}>
+            {isResuming ? "Exam jaari rakho" : "Exam shuru karo"}
+          </button>
+          <button className="btn-secondary" onClick={refreshSelectedStatus}>Status refresh</button>
           <button className="btn-secondary" onClick={backToList}>Wapas</button>
         </div>
+        {!isResuming && !selected.cameraExempt && !cameraReady && (
+          <p className="subtle" style={{ marginTop: 8 }}>
+            Exam start button tabhi khulega jab Screen share + Camera ON + Face detection ready ho (ya admin chhoot de).
+          </p>
+        )}
         {message && <p className={msgClass}>{message}</p>}
       </div>
     );
