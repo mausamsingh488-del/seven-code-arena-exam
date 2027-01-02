@@ -1291,6 +1291,66 @@ describe("Batches, question edit, CSV import aur password reset", () => {
   });
 });
 
+describe("Automatic daily backup, 7-day retention aur restore verification", () => {
+  it("roz 1 backup banta hai, latest 7 rakhta hai, public folder reject karta hai aur restore verified hota hai", async () => {
+    const backupMod = require("./backup");
+    const bDir = path.join(tempDir, "auto-backups-test");
+
+    // 1. Public/dist folder ke andar backup STRICTLY rejected
+    assert.throws(() => backupMod.runBackup({
+      dbPath,
+      backupDir: path.resolve(__dirname, "../frontend/public/backups"),
+    }));
+    assert.throws(() => backupMod.runBackup({
+      dbPath,
+      backupDir: path.resolve(__dirname, "../frontend/dist/backups"),
+    }));
+
+    // 2. 10 alag dinon ke backup banao -> sirf latest 7 bachne chahiye (manual backup safe)
+    fs.mkdirSync(bDir, { recursive: true });
+    const manualFile = path.join(bDir, "exam-backup-manual.db");
+    fs.writeFileSync(manualFile, "keep-me");
+    for (let day = 1; day <= 10; day++) {
+      const ds = `2027-01-${String(day).padStart(2, "0")}`;
+      const r = backupMod.runBackup({ dbPath, backupDir: bDir, keep: 7, dateStr: ds });
+      assert.equal(r.skipped, false);
+    }
+
+    const kept = backupMod.listAutoBackups(bDir);
+    assert.equal(kept.length, 7);
+    assert.equal(kept[0].name, "exam-auto-2027-01-10.db");
+    assert.equal(kept[6].name, "exam-auto-2027-01-04.db");
+    assert.ok(fs.existsSync(manualFile));
+
+    // Same date dobara run -> duplicate skip
+    const dup = backupMod.runBackup({ dbPath, backupDir: bDir, keep: 7, dateStr: "2027-01-10" });
+    assert.equal(dup.skipped, true);
+    assert.equal(backupMod.listAutoBackups(bDir).length, 7);
+
+    // 3. Full restore verification -> restored DB integrity & exact row counts match live DB
+    const liveCounts = backupMod.getTableCounts(dbPath);
+    const verify = backupMod.verifyRestore(kept[0].fullPath);
+    assert.equal(verify.ok, true);
+    assert.deepEqual(verify.counts, liveCounts);
+
+    // Real target restore test (creates .bak safety copy before overwriting)
+    const restoreTarget = path.join(tempDir, "restored-copy.db");
+    fs.writeFileSync(restoreTarget, "old-placeholder");
+    const restored = backupMod.restoreBackupTo(kept[0].fullPath, restoreTarget);
+    assert.ok(restored.safetyCopy && fs.existsSync(restored.safetyCopy));
+    assert.equal(backupMod.checkIntegrity(restoreTarget), true);
+    assert.deepEqual(restored.counts, liveCounts);
+
+    // Admin API returns metadata only (no raw paths), student 403
+    const admB = await call("admin/backups", adminToken);
+    assert.equal(admB.status, 200);
+    assert.equal(admB.data.keep, 7);
+    assert.ok(admB.data.backups.length >= 1);
+    assert.ok(!("fullPath" in admB.data.backups[0]));
+    assert.equal((await call("admin/backups", studentToken)).status, 403);
+  });
+});
+
 describe("Database migration (idempotent)", () => {
   it("purani schema ko do baar migrate karne par bhi data safe rehta hai", () => {
     const legacy = new DatabaseSync(legacyDbPath);

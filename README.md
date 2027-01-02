@@ -84,6 +84,8 @@ Server startup par agar `ADMIN_USER` aur `ADMIN_PASS` set hon, to `db.js` automa
 | `PORT` | `5000` | Server port (hosting platform khud set karta hai) |
 | `DB_PATH` | `exam.db` (`backend/exam.db`) | SQLite database file ka path (production mein persistent disk path dein, e.g. `/data/exam.db`) |
 | `SNAPSHOT_DIR` | `<DB_DIR>/snapshots` | Admin-only mismatch snapshots folder (`express.static` se bahar, persistent disk par rakhein) |
+| `BACKUP_DIR` | `backups/` *(ya `<DB_DIR>/backups`)* | Automatic daily SQLite backup folder (`frontend/public` aur `frontend/dist` ke bahar, gitignored) |
+| `BACKUP_KEEP` | `7` | Kitne latest automatic daily backups rakhne hain (purane automatic backups delete ho jate hain) |
 | `FACE_MATCH_THRESHOLD` | `0.50` | `@vladmandic/human` exact similarity threshold (`0.1`–`0.99`, Admin Threshold Test tool se calibrate karein) |
 | `TRUST_PROXY` | *(off)* | `1` set karein agar app Render/Railway reverse proxy ke peeche ho (real client IP `username + IP` lockout ke liye) |
 | `ADMIN_USER` | *(none)* | Startup par admin username seed/update karne ke liye |
@@ -101,7 +103,7 @@ Server startup par agar `ADMIN_USER` aur `ADMIN_PASS` set hon, to `db.js` automa
 npm test
 ```
 
-- `backend/test.js` built-in `node:test` use karta hai (koi extra library nahi) — **28 automated tests** (11 suites) cover karte hain: login/lockout (`username + IP`), logout token delete, single active login, 401/403, parent consent gate/withdraw/delete, camera/face gate + admin chhoot, `@vladmandic/human` face register (parent consent required)/liveness/match/3-mismatch review (auto-fail nahi)/snapshot auth & traversal/delete, classes/batches + exam isolation + delete protection, sawaal edit, CSV student import, password reset, `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen question snapshot, save/submit/late auto-scoring, multiple exams, violation limit (`0` par counting ON, auto-submit OFF), dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
+- `backend/test.js` built-in `node:test` use karta hai (koi extra library nahi) — **29 automated tests** (12 suites) cover karte hain: login/lockout (`username + IP`), logout token delete, single active login, 401/403, parent consent gate/withdraw/delete, camera/face gate + admin chhoot, `@vladmandic/human` face register (parent consent required)/liveness/match/3-mismatch review (auto-fail nahi)/snapshot auth & traversal/delete, classes/batches + exam isolation + delete protection, sawaal edit, CSV student import, password reset, daily automatic backup/7-day retention/restore test, `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen question snapshot, save/submit/late auto-scoring, multiple exams, violation limit (`0` par counting ON, auto-submit OFF), dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
 - Test apna alag temporary `DB_PATH` (`os.tmpdir()`), alag port aur random passwords use karta hai.
 - Asli `backend/exam.db` ko **bilkul touch nahi karta**, aur kaam khatam hone par temporary folder delete kar deta hai.
 
@@ -160,7 +162,16 @@ SQLite (`exam.db`) ek local file database hai, isliye **Free/ephemeral filesyste
 
 ## Database Backup aur Restore
 
-### Live server chalte hue safe backup (`VACUUM INTO`)
+Server startup par aur har ghante check karke **roz 1 automatic backup** (`exam-auto-YYYY-MM-DD.db`, IST date) `VACUUM INTO` + `PRAGMA integrity_check` ke saath banata hai aur **latest 7 automatic backups** rakhta hai. Backup folder `frontend/public` aur `frontend/dist` ke bahar hota hai aur `.gitignore` mein hai.
+
+```bash
+npm run backup          # aaj ka backup (agar pehle se nahi hai)
+npm run backup:verify   # latest backup ko temp folder mein restore karke integrity + row counts test karo
+node backend/backup.js --list     # automatic backups list
+node backend/backup.js --force    # aaj ka backup turant overwrite karke banao
+```
+
+### Live server chalte hue safe manual backup (`VACUUM INTO`)
 
 Node 24 ke `node:sqlite` se bina server band kiye consistent backup le sakte ho (`backend/` folder se):
 

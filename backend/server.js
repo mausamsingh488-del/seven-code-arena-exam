@@ -3,6 +3,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID, randomInt } = require("node:crypto");
 const { db, hashPassword, defaultExamId } = require("./db");
+const {
+  DEFAULT_KEEP,
+  listAutoBackups,
+  resolveDefaultBackupDir,
+  runBackup,
+} = require("./backup");
 
 const app = express();
 if (process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true") {
@@ -384,6 +390,25 @@ function finalizeAllExpiredAttempts() {
     finalizeAttemptIfExpired(attempt);
   }
 }
+
+const BACKUP_CHECK_MS = 60 * 60 * 1000; // har ghante check: roz 1 IST backup, latest 7 rakho
+const BACKUP_DIR = resolveDefaultBackupDir(dbFullPath);
+const BACKUP_KEEP = Number(process.env.BACKUP_KEEP) || DEFAULT_KEEP;
+
+function runDailyBackupSafe() {
+  if (process.env.DISABLE_AUTO_BACKUP === "1") return;
+  try {
+    const res = runBackup({ dbPath: dbFullPath, backupDir: BACKUP_DIR, keep: BACKUP_KEEP });
+    if (!res.skipped) {
+      console.log(`Auto backup saved: ${res.fileName} (kept: ${res.totalKept})`);
+    }
+  } catch (err) {
+    console.error("Auto backup fail:", err.message);
+  }
+}
+
+runDailyBackupSafe();
+setInterval(runDailyBackupSafe, BACKUP_CHECK_MS).unref();
 
 finalizeAllExpiredAttempts();
 setInterval(finalizeAllExpiredAttempts, EXPIRE_SWEEP_MS).unref();
@@ -1226,6 +1251,15 @@ app.post("/api/admin/face/approve", (req, res) => {
   db.prepare("INSERT INTO logs (username, exam_id, what, time, user_id) VALUES (?, ?, ?, ?, ?)")
     .run(username, examId, `Face allow kiya (${req.user.username}): ${reason}`, nowText, user.user_id);
   res.json({ done: true });
+});
+
+app.get("/api/admin/backups", (req, res) => {
+  const backups = listAutoBackups(BACKUP_DIR).map(({ name, sizeBytes, mtime }) => ({
+    name,
+    sizeBytes,
+    mtime,
+  }));
+  res.json({ keep: BACKUP_KEEP, backups });
 });
 
 app.get("/api/admin/snapshots/:id", (req, res) => {

@@ -5,6 +5,8 @@
   "scripts": {
     "build": "cd backend && npm ci && cd ../frontend && npm ci && npm run build",
     "start": "cd backend && node server.js",
-    "test": "cd backend && npm test"
+    "test": "cd backend && npm test",
+    "backup": "node backend/backup.js",
+    "backup:verify": "node backend/backup.js --verify"
   }
 }

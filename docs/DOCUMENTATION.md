@@ -387,6 +387,7 @@ Auth header (except `/api/login`): `Authorization: Bearer <token>`
 | `POST` | `/api/admin/batches/delete` | Sirf `admin` | Exam juda hone par `400`; warna students ko unassign karke batch delete |
 | `POST` | `/api/admin/users/batch` | Sirf `admin` | Student ka batch assignment update karti hai |
 | `POST` | `/api/admin/users/import` | Sirf `admin` | CSV (`username,password,batch`) se max 500 students bulk import (auto-batch + row errors) |
+| `GET` | `/api/admin/backups` | Sirf `admin` | Automatic daily backups metadata list (`name`, `sizeBytes`, `mtime`, `keep`; no raw file paths) |
 | `POST` | `/api/admin/users/reset-password` | Sirf `admin` | Student ka password reset (purane tokens delete; consent/face/attempts/logs safe) |
 | `POST` | `/api/admin/parent-consent` | Sirf `admin` | Student ka parent consent (`parentName`, `method`, `consentDate`) save karti hai (non-violation log) |
 | `POST` | `/api/admin/parent-consent/revoke` | Sirf `admin` | Parent consent wapas leti hai (`reason` optional, non-violation log) — exam start/questions turant `403` |
@@ -434,7 +435,7 @@ node create-user.js <student-name> <strong-password> student
 npm test        # root se -> cd backend && npm test -> node --test test.js
 ```
 
-`backend/test.js` ke 11 suites (**28 tests**) cover karte hain: login/lockout (`username + IP`), logout token DB delete, single active login + `"Doosri jagah se login"` log, 401/403, parent consent gate/withdraw/delete, pre-exam camera/face gate + admin chhoot (`camera_exemptions`), `@vladmandic/human` face register (parent consent required)/liveness/match/3-mismatch review (auto-fail nahi)/snapshot auth & traversal/delete, classes/batches + exam isolation + delete protection, sawaal edit, CSV student import, password reset, `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen `question_snapshot`, server auto-scoring on expiry, multiple exams, `violation_limit = 0` counting + auto-submit off, 4s dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
+`backend/test.js` ke 12 suites (**29 tests**) cover karte hain: login/lockout (`username + IP`), logout token DB delete, single active login + `"Doosri jagah se login"` log, 401/403, parent consent gate/withdraw/delete, pre-exam camera/face gate + admin chhoot (`camera_exemptions`), `@vladmandic/human` face register (parent consent required)/liveness/match/3-mismatch review (auto-fail nahi)/snapshot auth & traversal/delete, classes/batches + exam isolation + delete protection, sawaal edit, CSV student import, password reset, daily automatic backup/7-day retention/restore test, `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen `question_snapshot`, server auto-scoring on expiry, multiple exams, `violation_limit = 0` counting + auto-submit off, 4s dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
 
 Test apna temporary `DB_PATH` (`os.tmpdir()`), random port (`5055–5454`), aur random passwords use karta hai — asli `exam.db` ko touch nahi karta.
 
