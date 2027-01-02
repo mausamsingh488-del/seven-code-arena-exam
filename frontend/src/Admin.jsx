@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "./api";
+import { api, apiBlobUrl } from "./api";
 import Students from "./Students";
 
 const empty = ["", "", "", ""];
@@ -70,6 +70,8 @@ export default function Admin() {
   const [sortBy, setSortBy] = useState("violations-desc");
   const [expanded, setExpanded] = useState(null);
   const [exemptReasons, setExemptReasons] = useState({});
+  const [approveReasons, setApproveReasons] = useState({});
+  const [snapUrls, setSnapUrls] = useState({});
 
   async function loadExamData(id) {
     const [rep, qs] = await Promise.all([
@@ -226,6 +228,63 @@ export default function Admin() {
     }
   }
 
+  async function approveFace(username) {
+    const reason = String(approveReasons[username] || "").trim();
+    try {
+      await api("admin/face/approve", { username, examId, reason });
+      setApproveReasons((prev) => ({ ...prev, [username]: "" }));
+      setMsgType("success");
+      setMessage(username + " ko face verification review ke baad allow kiya gaya ✓");
+      await load(examId);
+    } catch (e) {
+      setMsgType("error");
+      setMessage(e.message);
+    }
+  }
+
+  async function viewSnapshot(id) {
+    if (snapUrls[id]) return;
+    try {
+      const url = await apiBlobUrl(`admin/snapshots/${id}`);
+      setSnapUrls((prev) => ({ ...prev, [id]: url }));
+    } catch (e) {
+      setMsgType("error");
+      setMessage(e.message);
+    }
+  }
+
+  async function reviewSnapshot(id, reviewStatus) {
+    try {
+      await api("admin/snapshots/review", { id, reviewStatus });
+      setMsgType("success");
+      setMessage(`Snapshot #${id} marked as ${reviewStatus} ✓`);
+      await load(examId);
+    } catch (e) {
+      setMsgType("error");
+      setMessage(e.message);
+    }
+  }
+
+  async function deleteSnapshot(id) {
+    try {
+      await api("admin/snapshots/delete", { id });
+      if (snapUrls[id]) {
+        URL.revokeObjectURL(snapUrls[id]);
+        setSnapUrls((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      }
+      setMsgType("success");
+      setMessage(`Snapshot #${id} delete ho gaya`);
+      await load(examId);
+    } catch (e) {
+      setMsgType("error");
+      setMessage(e.message);
+    }
+  }
+
   const currentExam = exams.find((e) => e.id === examId) || report.exam;
   const query = search.trim().toLowerCase();
   const reportRows = (report.students || [])
@@ -335,6 +394,11 @@ export default function Admin() {
                             Camera chhoot
                           </span>
                         )}
+                        {(s.pendingReviews > 0 || s.faceVerification?.status === "mismatch") && (
+                          <span className="badge warn" style={{ marginLeft: 6 }}>
+                            Face review
+                          </span>
+                        )}
                       </div>
                       <div className="report-cell">
                         <span className={statusClass(s.status)}>{s.status}</span>
@@ -397,6 +461,80 @@ export default function Admin() {
                             )}
                           </div>
                         )}
+                        {!s.deleted && (s.faceRegistered || s.faceVerification || (s.faceSnapshots || []).length > 0) && (
+                          <div style={{ marginBottom: 14, paddingBottom: 12, borderBottom: "1px solid var(--border, #e5e7eb)" }}>
+                            <h3>Face Verification &amp; Admin Review</h3>
+                            <p className="subtle" style={{ marginBottom: 8 }}>
+                              Status:{" "}
+                              <strong>{s.faceVerification?.status || "pending"}</strong>
+                              {s.faceVerification?.similarity !== null && s.faceVerification?.similarity !== undefined
+                                ? ` • Score: ${s.faceVerification.similarity} (threshold: ${report.faceThreshold ?? 0.5})`
+                                : ""}
+                              {s.faceVerification?.reason ? ` • ${s.faceVerification.reason}` : ""}
+                            </p>
+                            {s.faceVerification?.status !== "verified" && s.faceVerification?.status !== "manual_approved" && (
+                              <div className="form-row" style={{ marginBottom: 10 }}>
+                                <input
+                                  placeholder="Allow karne ki wajah likho (e.g. Low light, confirmed on call)"
+                                  value={approveReasons[s.username] || ""}
+                                  onChange={(e) =>
+                                    setApproveReasons((prev) => ({ ...prev, [s.username]: e.target.value }))
+                                  }
+                                />
+                                <button
+                                  className="btn-success btn-sm"
+                                  disabled={!String(approveReasons[s.username] || "").trim()}
+                                  onClick={() => approveFace(s.username)}
+                                >
+                                  Allow karo
+                                </button>
+                              </div>
+                            )}
+                            {(s.faceSnapshots || []).length > 0 && (
+                              <div className="log-list">
+                                {s.faceSnapshots.map((sn) => (
+                                  <div className="log-item" key={sn.id} style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
+                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                                      <div className="log-main">
+                                        <span className={sn.review_status === "pending" ? "badge warn" : sn.review_status === "ok" ? "badge success" : "badge error"}>
+                                          {sn.review_status}
+                                        </span>
+                                        <span className="log-what">
+                                          {sn.kind === "pre_exam_mismatch" ? "Exam start mismatch" : "Mid-exam mismatch"}
+                                          {sn.similarity !== null && sn.similarity !== undefined ? ` (score: ${sn.similarity})` : ""}
+                                        </span>
+                                      </div>
+                                      <span className="log-time">{sn.created_at}</span>
+                                    </div>
+                                    <div className="btn-group">
+                                      {!snapUrls[sn.id] && (
+                                        <button className="btn-secondary btn-sm" onClick={() => viewSnapshot(sn.id)}>
+                                          Snapshot dekho
+                                        </button>
+                                      )}
+                                      <button className="btn-success btn-sm" onClick={() => reviewSnapshot(sn.id, "ok")}>
+                                        OK mark
+                                      </button>
+                                      <button className="btn-warn btn-sm" onClick={() => reviewSnapshot(sn.id, "suspicious")}>
+                                        Suspicious
+                                      </button>
+                                      <button className="btn-danger btn-sm" onClick={() => deleteSnapshot(sn.id)}>
+                                        Delete
+                                      </button>
+                                    </div>
+                                    {snapUrls[sn.id] && (
+                                      <img
+                                        src={snapUrls[sn.id]}
+                                        alt="Mismatch snapshot"
+                                        style={{ maxWidth: 260, borderRadius: 6, border: "1px solid var(--border, #e5e7eb)" }}
+                                      />
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
                         <h3>Logs ({s.logs.length})</h3>
                         {s.logs.length === 0 ? (
                           <p className="subtle">Is student ka koi log nahi hai.</p>
@@ -405,8 +543,8 @@ export default function Admin() {
                             {s.logs.map((l) => (
                               <div className="log-item" key={l.id}>
                                 <div className="log-main">
-                                  <span className={l.isViolation ? "badge error" : "badge"}>
-                                    {l.isViolation ? "Violation" : "Normal"}
+                                  <span className={l.needsReview ? "badge warn" : l.isViolation ? "badge error" : "badge"}>
+                                    {l.needsReview ? "Review" : l.isViolation ? "Violation" : "Normal"}
                                   </span>
                                   <span className="log-what">{l.what}</span>
                                 </div>

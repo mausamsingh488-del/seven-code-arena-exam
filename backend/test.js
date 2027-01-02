@@ -9,6 +9,7 @@ const path = require("node:path");
 
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "proctor-test-"));
 const dbPath = path.join(tempDir, "test.db");
+const snapshotDir = path.join(tempDir, "snapshots");
 const legacyDbPath = path.join(tempDir, "legacy.db");
 const port = 5055 + Math.floor(Math.random() * 400);
 const BASE = `http://localhost:${port}/api/`;
@@ -91,6 +92,7 @@ before(async () => {
       ...process.env,
       PORT: String(port),
       DB_PATH: dbPath,
+      SNAPSHOT_DIR: snapshotDir,
       TRUST_PROXY: "1",
       ADMIN_USER: adminUser,
       ADMIN_PASS: adminPass,
@@ -947,6 +949,219 @@ describe("Parent consent gate aur withdraw", () => {
   });
 });
 
+describe("Face verification (@vladmandic/human), liveness, review aur privacy", () => {
+  const makeVec = (val) => Array.from({ length: 1024 }, (_, i) => (i % 2 === 0 ? val : -val));
+  const tinyJpeg = "data:image/jpeg;base64," + Buffer.from([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+    0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9,
+  ]).toString("base64");
+
+  it("parent consent gate, register validation, liveness, match, mid-exam 3-mismatch review (auto-fail nahi) aur delete", async () => {
+    const u = "face_" + randomBytes(4).toString("hex");
+    const p = randomBytes(12).toString("hex");
+    await call("admin/users", adminToken, { username: u, password: p });
+    const token = (await call("login", "", { username: u, password: p })).data.token;
+
+    const created = await call("admin/exams", adminToken, {
+      title: "Face Verify Exam",
+      duration_minutes: 10,
+      violation_limit: 1, // 1 par bhi face mismatch auto-submit/auto-fail NAHI hona chahiye!
+    });
+    const examId = created.data.id;
+    await call("admin/questions", adminToken, { examId, text: "Face Q?", options: ["A", "B"], answer: "A" });
+
+    const genuine = makeVec(0.05);
+    const impostor = makeVec(0.95);
+
+    // 1. Parent consent ke bina face register STRICTLY 403
+    assert.equal((await call("admin/face/register", adminToken, {
+      username: u,
+      embeddings: [genuine, genuine, genuine],
+      consentConfirmed: true,
+    })).status, 403);
+
+    // Parent consent do
+    await grantParentConsent(u);
+
+    // Student admin face routes par 403
+    assert.equal((await call("admin/face/register", token, {
+      username: u,
+      embeddings: [genuine, genuine, genuine],
+      consentConfirmed: true,
+    })).status, 403);
+    assert.equal((await call("admin/face/delete", token, { username: u })).status, 403);
+    assert.equal((await call("admin/face/approve", token, { username: u, examId, reason: "hack" })).status, 403);
+
+    // Register validations
+    assert.equal((await call("admin/face/register", adminToken, {
+      username: u,
+      embeddings: [genuine, genuine],
+      consentConfirmed: true,
+    })).status, 400);
+    assert.equal((await call("admin/face/register", adminToken, {
+      username: u,
+      embeddings: [genuine, genuine, genuine],
+      consentConfirmed: false,
+    })).status, 400);
+    assert.equal((await call("admin/face/register", adminToken, {
+      username: u,
+      embeddings: [[1, 2, 3], genuine, genuine],
+      consentConfirmed: true,
+    })).status, 400);
+
+    // Valid registration (3 samples)
+    const reg = await call("admin/face/register", adminToken, {
+      username: u,
+      embeddings: [genuine, makeVec(0.052), makeVec(0.048)],
+      consentConfirmed: true,
+    });
+    assert.equal(reg.status, 200);
+    assert.equal(reg.data.sampleCount, 3);
+
+    const uList = (await call("admin/users", adminToken)).data;
+    assert.equal(uList.find((x) => x.username === u).faceSamples, 3);
+
+    // Threshold test match (saves nothing)
+    const tmGood = await call("admin/face/test-match", adminToken, { username: u, embedding: genuine });
+    assert.equal(tmGood.status, 200);
+    assert.equal(tmGood.data.matched, true);
+    assert.equal(tmGood.data.similarity, 1);
+    const tmBad = await call("admin/face/test-match", adminToken, { username: u, embedding: impostor });
+    assert.equal(tmBad.status, 200);
+    assert.equal(tmBad.data.matched, false);
+
+    // Pre-exam camera ready par bhi face verify ke bina start 403
+    await markCameraReady(token, examId);
+    assert.equal((await call("start", token, { examId })).status, 403);
+
+    // Liveness fail -> autoFail false, review log + snapshot saved, single-use challenge
+    const ch1 = (await call("face/challenge", token, { examId })).data;
+    assert.ok(ch1.challengeId);
+    const lvFail = await call("face/verify-start", token, {
+      examId,
+      challengeId: ch1.challengeId,
+      embedding: genuine,
+      liveness: { blink: false, headTurn: true },
+      snapshot: tinyJpeg,
+    });
+    assert.equal(lvFail.status, 200);
+    assert.equal(lvFail.data.ok, false);
+    assert.equal(lvFail.data.autoFail, false);
+    // Reuse challenge -> 400
+    assert.equal((await call("face/verify-start", token, {
+      examId,
+      challengeId: ch1.challengeId,
+      embedding: genuine,
+      liveness: { blink: true, headTurn: true },
+    })).status, 400);
+
+    // Impostor mismatch -> autoFail false, start still blocked
+    const ch2 = (await call("face/challenge", token, { examId })).data;
+    const mm = await call("face/verify-start", token, {
+      examId,
+      challengeId: ch2.challengeId,
+      embedding: impostor,
+      liveness: { blink: true, headTurn: true },
+      snapshot: tinyJpeg,
+    });
+    assert.equal(mm.status, 200);
+    assert.equal(mm.data.ok, false);
+    assert.equal(mm.data.status, "mismatch");
+    assert.equal(mm.data.autoFail, false);
+    assert.equal((await call("start", token, { examId })).status, 403);
+
+    // Admin manual allow -> exam start 200
+    assert.equal((await call("admin/face/approve", adminToken, { username: u, examId, reason: "x" })).status, 400);
+    assert.equal((await call("admin/face/approve", adminToken, {
+      username: u,
+      examId,
+      reason: "Low light, verified on call",
+    })).status, 200);
+    assert.equal((await call("start", token, { examId })).status, 200);
+
+    // Mid-exam 10s check: match reset, 1-2 mismatch no flag, 3rd mismatch flags admin review (NO auto-submit!)
+    const okCheck = await call("face/check", token, { examId, embedding: genuine });
+    assert.equal(okCheck.data.matched, true);
+    assert.equal(okCheck.data.streak, 0);
+
+    const m1 = await call("face/check", token, { examId, embedding: impostor });
+    assert.equal(m1.data.streak, 1);
+    assert.equal(m1.data.needSnapshot, false);
+
+    // Ek match se streak reset ho jani chahiye
+    assert.equal((await call("face/check", token, { examId, embedding: genuine })).data.streak, 0);
+
+    assert.equal((await call("face/check", token, { examId, embedding: impostor })).data.streak, 1);
+    assert.equal((await call("face/check", token, { examId, embedding: impostor })).data.streak, 2);
+    const m3 = await call("face/check", token, { examId, embedding: impostor });
+    assert.equal(m3.data.flagged, true);
+    assert.equal(m3.data.needSnapshot, true);
+    assert.equal(m3.data.autoFail, false);
+    assert.ok(m3.data.snapshotToken);
+
+    // Non-JPEG rejected
+    assert.equal((await call("face/snapshot", token, {
+      examId,
+      snapshotToken: m3.data.snapshotToken,
+      snapshot: "data:image/jpeg;base64," + Buffer.from("not-a-jpeg-file-12345").toString("base64"),
+    })).status, 400);
+
+    // Valid JPEG accepted; reuse token rejected
+    const snap = await call("face/snapshot", token, {
+      examId,
+      snapshotToken: m3.data.snapshotToken,
+      snapshot: tinyJpeg,
+    });
+    assert.equal(snap.status, 200);
+    assert.ok(snap.data.snapshotId);
+    assert.equal((await call("face/snapshot", token, {
+      examId,
+      snapshotToken: m3.data.snapshotToken,
+      snapshot: tinyJpeg,
+    })).status, 400);
+
+    // Report mein exam STILL chal raha hai (violation_limit=1 par bhi auto-submit NAHI hua!)
+    const rep = (await call("admin/report?examId=" + examId, adminToken)).data;
+    const row = rep.students.find((s) => s.username === u);
+    assert.equal(row.status, "chal raha hai");
+    assert.equal(row.violations, 0);
+    assert.ok(row.pendingReviews >= 1);
+    assert.ok(row.logs.some((l) => l.needsReview && !l.isViolation));
+
+    // Snapshot auth check (admin 200 image/jpeg, student 403, unauth 401, traversal 404)
+    const imgAdmin = await fetch(`${BASE}admin/snapshots/${snap.data.snapshotId}`, {
+      headers: { Authorization: "Bearer " + adminToken },
+    });
+    assert.equal(imgAdmin.status, 200);
+    assert.equal(imgAdmin.headers.get("content-type"), "image/jpeg");
+    assert.equal(imgAdmin.headers.get("cache-control"), "no-store");
+
+    const imgStudent = await fetch(`${BASE}admin/snapshots/${snap.data.snapshotId}`, {
+      headers: { Authorization: "Bearer " + token },
+    });
+    assert.equal(imgStudent.status, 403);
+
+    const imgUnauth = await fetch(`${BASE}admin/snapshots/${snap.data.snapshotId}`);
+    assert.equal(imgUnauth.status, 401);
+
+    const imgTraversal = await fetch(`${BASE}admin/snapshots/..%2F..%2Fpackage.json`, {
+      headers: { Authorization: "Bearer " + adminToken },
+    });
+    assert.equal(imgTraversal.status, 404);
+
+    // Snapshot review & delete + face delete cleans disk files
+    assert.equal((await call("admin/snapshots/review", adminToken, {
+      id: snap.data.snapshotId,
+      reviewStatus: "ok",
+      note: "Checked with student",
+    })).status, 200);
+    assert.equal((await call("admin/face/delete", adminToken, { username: u })).status, 200);
+    const uListAfter = (await call("admin/users", adminToken)).data;
+    assert.equal(uListAfter.find((x) => x.username === u).faceSamples, 0);
+    assert.equal(fs.readdirSync(snapshotDir).length, 0);
+  });
+});
+
 describe("Database migration (idempotent)", () => {
   it("purani schema ko do baar migrate karne par bhi data safe rehta hai", () => {
     const legacy = new DatabaseSync(legacyDbPath);
@@ -996,6 +1211,7 @@ describe("Database migration (idempotent)", () => {
     assert.ok(attCols.some((c) => c.name === "last_violation_at"));
     assert.ok(attCols.some((c) => c.name === "question_order"));
     assert.ok(attCols.some((c) => c.name === "question_snapshot"));
+    assert.ok(attCols.some((c) => c.name === "face_mismatch_streak"));
 
     const userCols = migrated.prepare("PRAGMA table_info(users)").all();
     assert.ok(userCols.some((c) => c.name === "user_id"));

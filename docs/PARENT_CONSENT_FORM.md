@@ -23,7 +23,8 @@ This form records the consent of the Parent / Legal Guardian for the student nam
 - Continuous webcam **video or audio is NOT recorded or uploaded** to the server.
 - MediaPipe face detection runs **only inside the student's browser** to check whether a face is visible (0 / 1 / multiple faces).
 - Screen share (`Entire Screen`) is checked in the browser to confirm sharing is active; screen video is **not recorded or stored** on the server.
-- *(Note: If face verification / biometric embeddings or mismatch snapshots are enabled in a future update, separate updated consent will be requested before activation.)*
+- **Biometric Face Verification (if registered):** Only after active parent consent, an admin captures 3–5 numeric face embeddings (not raw registration photos) via `@vladmandic/human` to verify identity before and during the exam. Face mismatch does **NOT** auto-fail the exam; it creates a review log and (on pre-exam fail or 3 consecutive mid-exam mismatches) saves a single JPEG snapshot for **admin review only**. Admin can delete face data and snapshots at any time.
+- *(Continuous webcam/screen video and audio are still **NOT** recorded or uploaded.)*
 
 ### 4. Who Can Access Data & How Long It Is Kept
 - Only authorized **Admin(s)** can view exam scores, activity logs, and parent consent records.
@@ -69,7 +70,8 @@ This form records the consent of the Parent / Legal Guardian for the student nam
 - वेबकैम का लगातार **वीडियो या ऑडियो रिकॉर्ड या सर्वर पर अपलोड नहीं** होता है।
 - MediaPipe फ़ेस डिटेक्शन केवल **छात्र के ब्राउज़र के अंदर** चलता है (केवल यह देखने के लिए कि 0, 1, या 1 से ज़्यादा चेहरे हैं)।
 - स्क्रीन शेयर (`Entire Screen`) की जाँच ब्राउज़र में होती है; स्क्रीन का वीडियो सर्वर पर **रिकॉर्ड या सेव नहीं** होता।
-- *(नोट: यदि भविष्य में फ़ेस वेरिफ़िकेशन / बायोमेट्रिक डेटा या स्नैपशॉट फ़ीचर चालू किया जाता है, तो उसके लिए पहले अलग से नई सहमति ली जाएगी।)*
+- **बायोमेट्रिक फ़ेस वेरिफ़िकेशन (यदि पंजीकृत हो):** सक्रिय अभिभावक सहमति के बाद ही एडमिन `@vladmandic/human` से 3–5 न्यूमेरिक फ़ेस एम्बेडिंग्स (बिना रजिस्ट्रेशन फ़ोटो सेव किए) दर्ज करता है। चेहरा मैच न होने पर परीक्षा **ऑटो-फ़ेल नहीं** होती — केवल एडमिन समीक्षा के लिए लॉग और (शुरुआत में फेल या बीच में लगातार 3 बार मिसमैच होने पर) एक स्नैपशॉट सेव होता है। एडमिन फ़ेस डेटा और स्नैपशॉट कभी भी डिलीट कर सकता है।
+- *(लगातार वेबकैम/स्क्रीन वीडियो और ऑडियो अब भी **रिकॉर्ड या अपलोड नहीं** होते।)*
 
 ### 4. डेटा कौन देख सकता है और कितने समय तक रहेगा
 - केवल अधिकृत **एडमिन** स्कोर, गतिविधि लॉग, और अभिभावक सहमति रिकॉर्ड देख सकते हैं।

@@ -58,9 +58,10 @@ export default function App() {
       <div className="card narrow-card">
         <h1>Exam se pehle padho</h1>
         <div className="consent-list">
-          <p>Camera aur screen share on rahenge. Inki video record ya upload nahi hoti.</p>
-          <p>Chehre ki jaanch aapke browser mein hoti hai.</p>
-          <p>Aapke jawab, score aur activity (tab badalna, fullscreen, screen share, camera aur chehre ke alerts) server par save hote hain. Inhe admin dekh sakta hai.</p>
+          <p>Camera aur screen share on rahenge. Inki lagataar video ya audio record/upload nahi hoti.</p>
+          <p>Face detection aapke browser mein chalta hai. Agar aapka face registered hai, to identity match ke liye numeric face embeddings server par bheje jaate hain.</p>
+          <p>Exam start verify fail hone ya exam ke beech lagataar 3 baar mismatch hone par sirf admin review ke liye ek snapshot photo save hoti hai (auto-fail nahi hota).</p>
+          <p>Aapke jawab, score aur activity logs server par save hote hain. Admin face data aur snapshots delete kar sakta hai.</p>
         </div>
         <label className="check-label">
           <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />

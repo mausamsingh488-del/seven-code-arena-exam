@@ -10,7 +10,7 @@
 
 - **Admin** exam bana, edit aur chalu/band kar sakta hai (title, duration in minutes, violation limit), questions add/delete kar sakta hai, students add/delete kar sakta hai, attempts reset kar sakta hai, aur har exam ki report (logs, violations, search, sort, CSV download) dekh sakta hai.
 - **Student** login aur consent ke baad active exams ki list dekhta hai, entire screen share karke exam shuru karta hai, webcam + AI face detection ke saath answers save/submit karta hai, aur violation limit cross hone par server automatically exam submit kar deta hai.
-- **Privacy:** Camera aur screen share ki video **record ya upload nahi hoti** — face detection student ke browser mein hi chalta hai (`frontend/src/Webcam.jsx`).
+- **Privacy & Biometric Note:** Lagataar video/audio **record ya upload nahi hoti**. `@vladmandic/human` model files local `frontend/public/models/` (gitignored, build script se copied) se load hoti hain. Registered students ke 1024-d face embeddings sirf **active parent consent** ke baad server par save hote hain. Pre-exam verify fail ya mid-exam lagataar 3 mismatch par compressed JPEG snapshot `SNAPSHOT_DIR` mein (public static se bahar) **admin review** ke liye save hota hai — **auto-fail nahi**.
 
 ### Technology Stack (code se verified)
 
@@ -24,7 +24,7 @@
 | Frontend | **React** + **React DOM** | `^19.3.1` (`frontend/package.json`) |
 | Bundler / Dev | **Vite** + `@vitejs/plugin-react` | `^8.4.5` / `^6.3.1` |
 | Linter | **oxlint** | `^1.98.0` (`frontend/.oxlintrc.json`) |
-| AI Face Detection | **`@mediapipe/tasks-vision`** (`FaceDetector`, `FilesetResolver`) | `^0.10.14` |
+| AI Face Verification | **`@vladmandic/human`** (3.4.1, lazy-loaded, local `/models`) — detection, mesh, iris/blink, rotation, 1024-d embeddings | `frontend/package.json`, `frontend/src/faceService.js` |
 | Styling | **Plain CSS** (no CSS framework / UI library) | `frontend/src/index.css` |
 
 ---
@@ -370,6 +370,17 @@ Auth header (except `/api/login`): `Authorization: Bearer <token>`
 | `GET` | `/api/admin/users` | Sirf `admin` | `role = 'student'` users ki username list |
 | `POST` | `/api/admin/users` | Sirf `admin` | Naya student banati hai (username `/^[a-z0-9_.-]{3,30}$/i`, password 8+ chars) |
 | `POST` | `/api/admin/users/delete` | Sirf `admin` | Student ke `tokens`, `attempts`, `camera_checks`, `camera_exemptions`, `parent_consents` aur `users` rows delete karti hai (`logs` safe rehte hain) |
+| `POST` | `/api/face/challenge` | Logged-in user | Random 2-step liveness challenge (`blink` + `turn_left`/`turn_right`, 90s TTL, single-use) |
+| `POST` | `/api/face/verify-start` | Logged-in user | Liveness + server-side face match (mismatch par snapshot + review log, **auto-fail nahi**) |
+| `POST` | `/api/face/check` | Logged-in user | Mid-exam 10s face match; lagataar 3 mismatch par review log + one-time `snapshotToken` (**auto-fail nahi**) |
+| `POST` | `/api/face/snapshot` | Logged-in user | Valid JPEG (max 250 KB, magic-byte check) `SNAPSHOT_DIR` mein save karti hai |
+| `POST` | `/api/admin/face/register` | Sirf `admin` | Active parent consent zaroori (`403` warna); 3–5 1024-d embeddings save |
+| `POST` | `/api/admin/face/delete` | Sirf `admin` | Student ka face profile, verifications, challenges aur disk snapshots delete |
+| `POST` | `/api/admin/face/test-match` | Sirf `admin` | Threshold calibration test score (data save nahi hota) |
+| `POST` | `/api/admin/face/approve` | Sirf `admin` | Face verify fail student ko wajah likh kar manually allow (non-violation log) |
+| `GET` | `/api/admin/snapshots/:id` | Sirf `admin` | Safe JPEG stream (`Cache-Control: no-store`, path traversal protected) |
+| `POST` | `/api/admin/snapshots/review` | Sirf `admin` | Snapshot review status (`ok` / `suspicious`) + optional note |
+| `POST` | `/api/admin/snapshots/delete` | Sirf `admin` | Single snapshot DB + disk se delete |
 | `POST` | `/api/admin/parent-consent` | Sirf `admin` | Student ka parent consent (`parentName`, `method`, `consentDate`) save karti hai (non-violation log) |
 | `POST` | `/api/admin/parent-consent/revoke` | Sirf `admin` | Parent consent wapas leti hai (`reason` optional, non-violation log) — exam start/questions turant `403` |
 
@@ -416,7 +427,7 @@ node create-user.js <student-name> <strong-password> student
 npm test        # root se -> cd backend && npm test -> node --test test.js
 ```
 
-`backend/test.js` ke 9 suites (**23 tests**) cover karte hain: login/lockout (`username + IP`), logout token DB delete, single active login + `"Doosri jagah se login"` log, 401/403, parent consent gate/withdraw/delete, pre-exam camera/face gate + admin chhoot (`camera_exemptions`), `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen `question_snapshot`, server auto-scoring on expiry, multiple exams, `violation_limit = 0` counting + auto-submit off, 4s dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
+`backend/test.js` ke 10 suites (**24 tests**) cover karte hain: login/lockout (`username + IP`), logout token DB delete, single active login + `"Doosri jagah se login"` log, 401/403, parent consent gate/withdraw/delete, pre-exam camera/face gate + admin chhoot (`camera_exemptions`), `@vladmandic/human` face register (parent consent required)/liveness/match/3-mismatch review (auto-fail nahi)/snapshot auth & traversal/delete, `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen `question_snapshot`, server auto-scoring on expiry, multiple exams, `violation_limit = 0` counting + auto-submit off, 4s dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
 
 Test apna temporary `DB_PATH` (`os.tmpdir()`), random port (`5055–5454`), aur random passwords use karta hai — asli `exam.db` ko touch nahi karta.
 

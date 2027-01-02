@@ -2,7 +2,7 @@
 
 Online exam aur proctoring system jisme student ke browser mein camera/face detection (MediaPipe) aur screen share check chalta hai, aur exam timer, auto-save, scoring, multiple exams, violation limits aur admin report server (`Express 5` + `node:sqlite`) par manage hote hain.
 
-> **Privacy Note:** Camera aur screen ki video **record ya upload nahi hoti**. Face detection sirf student ke browser mein chalta hai. Server par sirf answers, score, aur activity logs (India time `Asia/Kolkata` IST mein) save hote hain.
+> **Privacy Note:** Lagataar camera/screen ki video ya audio **record ya upload nahi hoti**. Face detection student ke browser mein (`@vladmandic/human`) chalta hai. Registered face wale students ke numeric **face embeddings** identity match ke liye server par bheje jaate hain (sirf active parent consent hone par hi register hota hai). Exam start verify fail hone ya lagataar 3 mid-exam mismatches par sirf **admin review** ke liye ek compressed JPEG snapshot save hota hai (**auto-fail nahi hota**). Admin face data aur snapshots kabhi bhi delete kar sakta hai.
 
 ### Main Features
 
@@ -10,7 +10,7 @@ Online exam aur proctoring system jisme student ke browser mein camera/face dete
 - Consent screen + **Parent consent record** (parent ka naam, tareeka, tareekh aur wapas lene ka option — bina active consent ke exam nahi khulta; bilingual draft: [docs/PARENT_CONSENT_FORM.md](docs/PARENT_CONSENT_FORM.md))
 - Server-side timer (time khatam hone par saved answers se automatic score), auto-save, question palette & mark for review
 - Har student ko questions aur options random order mein + attempt start par frozen question snapshot
-- Screen share (`Entire Screen`) + browser-only MediaPipe camera & face detection check (exam start se pehle zaroori; admin wajah likh kar chhoot de sakta hai)
+- Screen share (`Entire Screen`) + `@vladmandic/human` camera & face verification (admin ke saamne 3–5 sample register — parent consent zaroori; exam se pehle random liveness `blink + head turn`; exam ke beech har 10s match; mismatch par log + snapshot **admin review** ke liye, **auto-fail nahi**)
 - Multiple exams: title, duration (minutes), violation limit (`0` = auto-submit band, par violations count hote hain), question limit (`0` = saare sawaal), chalu/band toggle
 - `/api/questions` student ko tabhi milta hai jab attempt shuru ho chuka ho (admin ko chhod kar)
 - Violation limit warning, 4s burst dedupe, last saved answers se server-side auto-submit
@@ -82,6 +82,8 @@ Server startup par agar `ADMIN_USER` aur `ADMIN_PASS` set hon, to `db.js` automa
 |---|---|---|
 | `PORT` | `5000` | Server port (hosting platform khud set karta hai) |
 | `DB_PATH` | `exam.db` (`backend/exam.db`) | SQLite database file ka path (production mein persistent disk path dein, e.g. `/data/exam.db`) |
+| `SNAPSHOT_DIR` | `<DB_DIR>/snapshots` | Admin-only mismatch snapshots folder (`express.static` se bahar, persistent disk par rakhein) |
+| `FACE_MATCH_THRESHOLD` | `0.50` | `@vladmandic/human` exact similarity threshold (`0.1`–`0.99`, Admin Threshold Test tool se calibrate karein) |
 | `TRUST_PROXY` | *(off)* | `1` set karein agar app Render/Railway reverse proxy ke peeche ho (real client IP `username + IP` lockout ke liye) |
 | `ADMIN_USER` | *(none)* | Startup par admin username seed/update karne ke liye |
 | `ADMIN_PASS` | *(none)* | Admin password (8+ strong characters) |
@@ -98,7 +100,7 @@ Server startup par agar `ADMIN_USER` aur `ADMIN_PASS` set hon, to `db.js` automa
 npm test
 ```
 
-- `backend/test.js` built-in `node:test` use karta hai (koi extra library nahi) — **23 automated tests** (9 suites) cover karte hain: login/lockout (`username + IP`), logout token delete, single active login, 401/403, parent consent gate/withdraw/delete, camera/face gate + admin chhoot, `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen question snapshot, save/submit/late auto-scoring, multiple exams, violation limit (`0` par counting ON, auto-submit OFF), dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
+- `backend/test.js` built-in `node:test` use karta hai (koi extra library nahi) — **24 automated tests** (10 suites) cover karte hain: login/lockout (`username + IP`), logout token delete, single active login, 401/403, parent consent gate/withdraw/delete, camera/face gate + admin chhoot, `@vladmandic/human` face register (parent consent required)/liveness/match/3-mismatch review (auto-fail nahi)/snapshot auth & traversal/delete, `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen question snapshot, save/submit/late auto-scoring, multiple exams, violation limit (`0` par counting ON, auto-submit OFF), dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
 - Test apna alag temporary `DB_PATH` (`os.tmpdir()`), alag port aur random passwords use karta hai.
 - Asli `backend/exam.db` ko **bilkul touch nahi karta**, aur kaam khatam hone par temporary folder delete kar deta hai.
 
@@ -180,6 +182,7 @@ node -e "const { DatabaseSync } = require('node:sqlite'); const src = process.en
 
 ## Security & Git Checklist
 
-- `.gitignore` (root + `backend/` + `frontend/`) mein `exam.db`, `*.db`, `*.sqlite`, `.env`, `.env.*`, `backups/`, `node_modules/` aur `frontend/dist/` ignored hain.
+- `.gitignore` (root + `backend/` + `frontend/`) mein `exam.db`, `*.db`, `*.sqlite`, `.env`, `.env.*`, `backups/`, `snapshots/`, `backend/snapshots/`, `frontend/public/models/`, `node_modules/` aur `frontend/dist/` ignored hain.
+- **Browser spoofing limitations (honesty note):** Server-side matching aur single-use liveness challenge casual proxy/photo attacks rokte hain, par technical student API request intercept karke purana valid embedding bhej sakta hai, virtual webcam (OBS/deepfake) chala sakta hai, ya camera frame ke bahar se madad le sakta hai. Isliye face mismatch par **auto-fail nahi** — snapshots aur logs **human admin review** ke liye save hote hain.
 - Database migration (`backend/db.js`) idempotent aur transaction-safe hai — purane `questions`, `attempts`, aur `logs` delete nahi hote, balki `"JavaScript Test"` exam mein jud jate hain.
 - **Note:** Purane commit `44a3b63` ke `backend/test.js` mein ek test password tha jo ab `c0ffaa4` se hata diya gaya hai. Agar wahi password kahin asli account mein use ho raha ho to usse zaroor badal dein.

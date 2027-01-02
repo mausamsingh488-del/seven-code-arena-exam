@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import Webcam from "./Webcam";
+import FaceVerify from "./FaceVerify";
 
 const formatTime = (sec) => {
   if (sec === null || sec === undefined) return "--:--";
@@ -31,6 +32,7 @@ export default function Exam() {
   const [screen, setScreen] = useState(null);
   const [cameraState, setCameraState] = useState({ camera: false, faceDetector: false, faceOk: false, error: "" });
   const [cameraCheckSynced, setCameraCheckSynced] = useState(false);
+  const [faceVerifyState, setFaceVerifyState] = useState({ status: "", reason: "" });
   const [current, setCurrent] = useState(0); // kaunsa question khula hai
   const [marked, setMarked] = useState({}); // review wale
 
@@ -93,6 +95,7 @@ export default function Exam() {
     setScreen(null);
     setCameraState({ camera: false, faceDetector: false, faceOk: false, error: "" });
     setCameraCheckSynced(false);
+    setFaceVerifyState({ status: "", reason: "" });
     setCurrent(0);
     setMarked({});
     setMessage("");
@@ -105,6 +108,7 @@ export default function Exam() {
     setSelected(ex);
     setCameraState({ camera: false, faceDetector: false, faceOk: false, error: "" });
     setCameraCheckSynced(false);
+    setFaceVerifyState({ status: ex.faceVerifyStatus || "", reason: ex.faceVerifyReason || "" });
     setMessage("");
     setWarning("");
     if (ex.status === "submit ho gaya" || ex.status === "auto-submit") {
@@ -121,6 +125,7 @@ export default function Exam() {
       const updated = list.find((ex) => ex.id === selected.id);
       if (updated) {
         setSelected(updated);
+        setFaceVerifyState({ status: updated.faceVerifyStatus || "", reason: updated.faceVerifyReason || "" });
         setMessage(updated.cameraExempt ? "Admin chhoot mil gayi ✓" : "Status refresh ho gaya");
       }
     } catch (e) {
@@ -323,7 +328,12 @@ export default function Exam() {
     const isResuming = selected.status === "chal raha hai";
     const consentOk = selected.parentConsentOk !== false;
     const cameraReady = cameraState.camera && cameraState.faceDetector && cameraCheckSynced;
-    const canStart = Boolean(screen) && consentOk && (isResuming || selected.cameraExempt || cameraReady);
+    const needsFaceVerify = Boolean(selected.faceRegistered) && !selected.cameraExempt && !isResuming;
+    const faceVerified =
+      !needsFaceVerify ||
+      faceVerifyState.status === "verified" ||
+      faceVerifyState.status === "manual_approved";
+    const canStart = Boolean(screen) && consentOk && (isResuming || selected.cameraExempt || (cameraReady && faceVerified));
 
     return (
       <div className="card narrow-card">
@@ -338,7 +348,7 @@ export default function Exam() {
         <p>
           Har student ko questions aur options random order mein milenge. Exam shuru karne se pehle{" "}
           <strong>Parent consent</strong>, <strong>Entire Screen share</strong>, <strong>camera</strong> aur{" "}
-          <strong>face detection</strong> zaroori hai.
+          <strong>face check</strong> zaroori hai.
         </p>
 
         {!consentOk && (
@@ -353,6 +363,20 @@ export default function Exam() {
           <p className="msg success" style={{ marginTop: 12 }}>
             Admin ne aapko camera/face check se chhoot di hai. Wajah: {selected.cameraExemptReason}
           </p>
+        ) : consentOk && needsFaceVerify && !faceVerified ? (
+          <FaceVerify
+            examId={selected.id}
+            onPermission={setPopupBusy}
+            onResult={(r) => {
+              setFaceVerifyState({ status: r.status || (r.ok ? "verified" : "mismatch"), reason: r.reason || "" });
+              if (r.ok) {
+                setCameraState({ camera: true, faceDetector: true, faceOk: true, error: "" });
+                api("camera-ready", { examId: selected.id, cameraOn: true, faceDetectionReady: true })
+                  .then(() => setCameraCheckSynced(true))
+                  .catch(() => {});
+              }
+            }}
+          />
         ) : (
           <div style={{ marginTop: 14 }}>
             <Webcam
@@ -372,6 +396,11 @@ export default function Exam() {
             {cameraState.error && (
               <p className="msg warn" style={{ marginTop: 8 }}>
                 {cameraState.error}. Camera/face detection na chale to admin se wajah bata kar chhoot maang sakte hain.
+              </p>
+            )}
+            {needsFaceVerify && faceVerified && (
+              <p className="msg success" style={{ marginTop: 8 }}>
+                Face verification clear ✓ ({faceVerifyState.status === "manual_approved" ? "Admin allow" : "Live match"})
               </p>
             )}
           </div>
@@ -510,7 +539,12 @@ export default function Exam() {
 
         <aside className="exam-side">
           <div className="card">
-            <Webcam onEvent={reportEvent} onPermission={setPopupBusy} />
+            <Webcam
+              onEvent={reportEvent}
+              onPermission={setPopupBusy}
+              verifyExamId={selected?.id}
+              onFaceAlert={(msg) => setWarning(msg)}
+            />
           </div>
 
           <div className="card">

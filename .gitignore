@@ -18,3 +18,8 @@ backups/
 # OS / logs
 .DS_Store
 *.log
+
+# Face verification snapshots & copied ML models
+snapshots/
+backend/snapshots/
+frontend/public/models/

@@ -45,6 +45,53 @@ db.exec(`
     revoked_at TEXT,
     revoke_reason TEXT
   );
+  CREATE TABLE IF NOT EXISTS face_profiles (
+    username TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    embeddings_json TEXT NOT NULL,
+    sample_count INTEGER NOT NULL,
+    registered_by TEXT NOT NULL,
+    consent_confirmed INTEGER NOT NULL DEFAULT 1,
+    registered_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS face_challenges (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    exam_id INTEGER NOT NULL,
+    steps_json TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS face_verifications (
+    username TEXT NOT NULL,
+    exam_id INTEGER NOT NULL,
+    user_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    similarity REAL,
+    reason TEXT,
+    snapshot_id INTEGER,
+    reviewed_by TEXT,
+    reviewed_at TEXT,
+    review_note TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (username, exam_id)
+  );
+  CREATE TABLE IF NOT EXISTS face_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    exam_id INTEGER NOT NULL,
+    log_id INTEGER,
+    kind TEXT NOT NULL,
+    similarity REAL,
+    reason TEXT,
+    file_name TEXT NOT NULL,
+    review_status TEXT NOT NULL DEFAULT 'pending',
+    reviewed_by TEXT,
+    reviewed_at TEXT,
+    review_note TEXT,
+    created_at TEXT NOT NULL
+  );
 `);
 
 function hasColumn(table, column) {
@@ -116,6 +163,11 @@ function migrate() {
           last_violation_at INTEGER NOT NULL DEFAULT 0,
           question_order TEXT,
           question_snapshot TEXT,
+          face_mismatch_streak INTEGER NOT NULL DEFAULT 0,
+          pending_snapshot_token TEXT,
+          pending_snapshot_expires INTEGER,
+          pending_snapshot_log_id INTEGER,
+          pending_snapshot_similarity REAL,
           PRIMARY KEY (username, exam_id)
         );
       `);
@@ -139,6 +191,21 @@ function migrate() {
       }
       if (!hasColumn("attempts", "question_snapshot")) {
         db.exec("ALTER TABLE attempts ADD COLUMN question_snapshot TEXT");
+      }
+      if (!hasColumn("attempts", "face_mismatch_streak")) {
+        db.exec("ALTER TABLE attempts ADD COLUMN face_mismatch_streak INTEGER NOT NULL DEFAULT 0");
+      }
+      if (!hasColumn("attempts", "pending_snapshot_token")) {
+        db.exec("ALTER TABLE attempts ADD COLUMN pending_snapshot_token TEXT");
+      }
+      if (!hasColumn("attempts", "pending_snapshot_expires")) {
+        db.exec("ALTER TABLE attempts ADD COLUMN pending_snapshot_expires INTEGER");
+      }
+      if (!hasColumn("attempts", "pending_snapshot_log_id")) {
+        db.exec("ALTER TABLE attempts ADD COLUMN pending_snapshot_log_id INTEGER");
+      }
+      if (!hasColumn("attempts", "pending_snapshot_similarity")) {
+        db.exec("ALTER TABLE attempts ADD COLUMN pending_snapshot_similarity REAL");
       }
     }
 

@@ -1,4 +1,5 @@
 const express = require("express");
+const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID, randomInt } = require("node:crypto");
 const { db, hashPassword, defaultExamId } = require("./db");
@@ -7,13 +8,36 @@ const app = express();
 if (process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true") {
   app.set("trust proxy", 1);
 }
-app.use(express.json());
+const jsonDefault = express.json({ limit: "200kb" });
+const jsonMedia = express.json({ limit: "512kb" });
+app.use((req, res, next) => {
+  if (
+    req.path === "/api/face/verify-start" ||
+    req.path === "/api/face/snapshot" ||
+    req.path === "/api/admin/face/register"
+  ) {
+    return jsonMedia(req, res, next);
+  }
+  return jsonDefault(req, res, next);
+});
 
 const MAX_TRIES = 5;
 const LOCK_TIME = 5 * 60 * 1000;
 const VIOLATION_COOLDOWN_MS = 4000; // ek hi ghatna (tab + fullscreen) ko do baar na gino
 const EXPIRE_SWEEP_MS = 30 * 1000;
 const CAMERA_CHECK_TTL_MS = 2 * 60 * 1000; // start se pehle 2 min ke andar live camera + face check valid
+const FACE_EMBEDDING_LENGTH = 1024;
+const FACE_MATCH_THRESHOLD = (() => {
+  const n = Number(process.env.FACE_MATCH_THRESHOLD);
+  return Number.isFinite(n) && n >= 0.1 && n <= 0.99 ? n : 0.5;
+})();
+const FACE_CHALLENGE_TTL_MS = 90 * 1000;
+const FACE_SNAPSHOT_TOKEN_TTL_MS = 30 * 1000;
+const FACE_SNAPSHOT_MAX_BYTES = 250 * 1024;
+const FACE_MISMATCH_TRIGGER_STREAK = 3;
+const dbFullPath = path.resolve(process.env.DB_PATH || "exam.db");
+const SNAPSHOT_DIR = path.resolve(process.env.SNAPSHOT_DIR || path.join(path.dirname(dbFullPath), "snapshots"));
+fs.mkdirSync(SNAPSHOT_DIR, { recursive: true });
 const fails = new Map(); // galat login ki ginti (naam + IP)
 
 function getClientIp(req) {
@@ -36,7 +60,13 @@ const NON_VIOLATION_PREFIXES = [
   "Camera chhoot hatai gayi",
   "Parent consent darj",
   "Parent consent wapas",
+  "Face verify pass",
+  "Face mismatch (admin review)",
+  "Face allow kiya",
+  "Face register kiya",
+  "Face data delete",
 ];
+const isReviewFlag = (what) => String(what || "").startsWith("Face mismatch (admin review)");
 const isViolation = (what) => {
   const clean = String(what || "").trim();
   if (!clean || NON_VIOLATIONS.has(clean)) return false;
@@ -103,6 +133,99 @@ function isValidIsoDate(value) {
   const dt = new Date(Date.UTC(y, m - 1, d));
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
+
+// @vladmandic/human 3.4.1 exact similarity formula (order=2, multiplier=25, min=0.2, max=0.8)
+function faceSimilarity(d1, d2) {
+  if (!Array.isArray(d1) || !Array.isArray(d2) || d1.length !== d2.length || d1.length === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < d1.length; i++) {
+    const diff = d1[i] - d2[i];
+    sum += diff * diff;
+  }
+  const dist = Math.round(100 * 25 * sum) / 100;
+  if (dist === 0) return 1;
+  const root = Math.sqrt(dist);
+  const norm = (1 - root / 100 - 0.2) / (0.8 - 0.2);
+  return Math.round(100 * Math.max(Math.min(norm, 1), 0)) / 100;
+}
+
+function isValidEmbedding(vec) {
+  return Array.isArray(vec) && vec.length === FACE_EMBEDDING_LENGTH && vec.every((n) => typeof n === "number" && Number.isFinite(n));
+}
+
+function getFaceProfileForUser(username, userId) {
+  const row = db.prepare("SELECT * FROM face_profiles WHERE username = ?").get(username);
+  if (!row || (userId && row.user_id !== userId)) return null;
+  try {
+    const embeddings = JSON.parse(row.embeddings_json);
+    if (!Array.isArray(embeddings) || embeddings.length === 0) return null;
+    return { ...row, embeddings };
+  } catch {
+    return null;
+  }
+}
+
+function bestFaceMatch(liveEmbedding, storedEmbeddings) {
+  const sampleScores = storedEmbeddings.map((ref) => faceSimilarity(liveEmbedding, ref));
+  const best = sampleScores.length > 0 ? Math.max(...sampleScores) : 0;
+  return { similarity: best, matched: best >= FACE_MATCH_THRESHOLD, sampleScores };
+}
+
+function safeSnapshotPath(fileName) {
+  if (!/^[a-f0-9-]+\.jpg$/i.test(String(fileName || ""))) return null;
+  const resolved = path.resolve(SNAPSHOT_DIR, fileName);
+  if (!resolved.startsWith(SNAPSHOT_DIR + path.sep)) return null;
+  return resolved;
+}
+
+function decodeValidatedJpeg(dataUrl) {
+  const raw = String(dataUrl || "");
+  if (!raw) return null;
+  const base64 = raw.startsWith("data:image/jpeg;base64,") ? raw.slice("data:image/jpeg;base64,".length) : raw;
+  let buf;
+  try {
+    buf = Buffer.from(base64, "base64");
+  } catch {
+    return null;
+  }
+  if (buf.length < 16 || buf.length > FACE_SNAPSHOT_MAX_BYTES) return null;
+  // JPEG magic bytes: FF D8 FF
+  if (buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) return null;
+  return buf;
+}
+
+function saveSnapshotFile({ username, userId, examId, logId, kind, similarity, reason, dataUrl }) {
+  const buf = decodeValidatedJpeg(dataUrl);
+  if (!buf) return null;
+  const fileName = `${randomUUID()}.jpg`;
+  const target = safeSnapshotPath(fileName);
+  if (!target) return null;
+  fs.writeFileSync(target, buf);
+  const info = db.prepare(`
+    INSERT INTO face_snapshots (username, user_id, exam_id, log_id, kind, similarity, reason, file_name, review_status, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+  `).run(username, userId, Number(examId), logId || null, kind, similarity ?? null, reason || null, fileName, formatIST());
+  return Number(info.lastInsertRowid);
+}
+
+function deleteSnapshotFile(fileName) {
+  const target = safeSnapshotPath(fileName);
+  if (!target) return;
+  try {
+    if (fs.existsSync(target)) fs.unlinkSync(target);
+  } catch {}
+}
+
+function deleteStudentFaceData(username) {
+  const snaps = db.prepare("SELECT file_name FROM face_snapshots WHERE username = ?").all(username);
+  for (const s of snaps) deleteSnapshotFile(s.file_name);
+  for (const table of ["face_snapshots", "face_verifications", "face_challenges", "face_profiles"]) {
+    db.prepare(`DELETE FROM ${table} WHERE username = ?`).run(username);
+  }
+}
+
+const getFaceVerification = (username, examId) =>
+  db.prepare("SELECT * FROM face_verifications WHERE username = ? AND exam_id = ?").get(username, Number(examId));
 const getCameraCheck = (name, examId) =>
   db.prepare("SELECT * FROM camera_checks WHERE username = ? AND exam_id = ?").get(name, Number(examId));
 const hasValidCameraCheck = (name, examId) => {
@@ -300,6 +423,9 @@ app.get("/api/exams", (req, res) => {
     const bankCount = db.prepare("SELECT COUNT(*) as c FROM questions WHERE exam_id = ?").get(ex.id).c;
     const attempt = getAttempt(req.user.username, ex.id);
     const exemption = getCameraExemption(req.user.username, ex.id);
+    const faceProfile = getFaceProfileForUser(req.user.username, req.user.user_id);
+    const fv = getFaceVerification(req.user.username, ex.id);
+    const validFv = fv && fv.user_id === req.user.user_id ? fv : null;
     const effectiveCount = getAttemptTotal(ex.id, attempt, bankCount, ex.question_limit);
     return {
       id: ex.id,
@@ -313,6 +439,9 @@ app.get("/api/exams", (req, res) => {
       cameraExemptReason: exemption?.reason || null,
       parentConsentOk: consent.ok,
       parentConsentStatus: consent.status,
+      faceRegistered: Boolean(faceProfile),
+      faceVerifyStatus: validFv?.status || (faceProfile ? "pending" : "unregistered"),
+      faceVerifyReason: validFv?.reason || null,
       status: getAttemptStatus(attempt),
       score: attempt ? attempt.score : null,
       total: effectiveCount,
@@ -341,6 +470,200 @@ app.post("/api/camera-ready", (req, res) => {
     VALUES (?, ?, 1, 1, ?)
   `).run(req.user.username, examId, Date.now());
   res.json({ ready: true, expiresInSec: Math.round(CAMERA_CHECK_TTL_MS / 1000) });
+});
+
+// ---- student face verification (server-side matching, auto-fail nahi) ----
+app.post("/api/face/challenge", (req, res) => {
+  const examId = Number(req.body?.examId || defaultExamId);
+  if (!getExam(examId)) return res.status(404).json({ error: "Exam nahi mila" });
+  if (req.user.role !== "admin" && !getParentConsentInfo(req.user).ok) {
+    return res.status(403).json({ error: "Parent consent ke bina face verification nahi chal sakta" });
+  }
+  const challengeId = randomUUID();
+  const turn = randomInt(2) === 0 ? "turn_left" : "turn_right";
+  const steps = randomInt(2) === 0 ? ["blink", turn] : [turn, "blink"];
+  const expiresAt = Date.now() + FACE_CHALLENGE_TTL_MS;
+  db.prepare("DELETE FROM face_challenges WHERE username = ? AND exam_id = ?").run(req.user.username, examId);
+  db.prepare("INSERT INTO face_challenges (id, username, exam_id, steps_json, expires_at, used) VALUES (?, ?, ?, ?, ?, 0)")
+    .run(challengeId, req.user.username, examId, JSON.stringify(steps), expiresAt);
+  res.json({ challengeId, steps, expiresAt });
+});
+
+app.post("/api/face/verify-start", (req, res) => {
+  const examId = Number(req.body?.examId || defaultExamId);
+  if (!getExam(examId)) return res.status(404).json({ error: "Exam nahi mila" });
+  if (req.user.role !== "admin" && !getParentConsentInfo(req.user).ok) {
+    return res.status(403).json({ error: "Parent consent zaroori hai" });
+  }
+
+  const challengeId = String(req.body?.challengeId || "");
+  const challenge = db.prepare("SELECT * FROM face_challenges WHERE id = ? AND username = ? AND exam_id = ?")
+    .get(challengeId, req.user.username, examId);
+  if (!challenge || challenge.used || Date.now() > Number(challenge.expires_at)) {
+    return res.status(400).json({ error: "Liveness challenge expire ho gaya. Dobara koshish karo." });
+  }
+  db.prepare("UPDATE face_challenges SET used = 1 WHERE id = ?").run(challengeId);
+
+  const liveness = req.body?.liveness || {};
+  const nowText = formatIST();
+  if (!liveness.blink || !liveness.headTurn) {
+    const reason = "Liveness check poora nahi hua (blink + sir ghumao zaroori)";
+    const logInfo = db.prepare("INSERT INTO logs (username, exam_id, what, time, user_id) VALUES (?, ?, ?, ?, ?)")
+      .run(req.user.username, examId, `Face mismatch (admin review): ${reason}`, nowText, req.user.user_id);
+    const snapshotId = saveSnapshotFile({
+      username: req.user.username,
+      userId: req.user.user_id,
+      examId,
+      logId: Number(logInfo.lastInsertRowid),
+      kind: "pre_exam_mismatch",
+      similarity: null,
+      reason,
+      dataUrl: req.body?.snapshot,
+    });
+    db.prepare(`
+      INSERT OR REPLACE INTO face_verifications (username, exam_id, user_id, status, similarity, reason, snapshot_id, updated_at)
+      VALUES (?, ?, ?, 'mismatch', NULL, ?, ?, ?)
+    `).run(req.user.username, examId, req.user.user_id, reason, snapshotId, nowText);
+    return res.json({ ok: false, status: "mismatch", reason, autoFail: false });
+  }
+
+  const embedding = req.body?.embedding;
+  if (!isValidEmbedding(embedding)) {
+    return res.status(400).json({ error: "Valid face data nahi mila. Dobara koshish karo." });
+  }
+
+  const profile = getFaceProfileForUser(req.user.username, req.user.user_id);
+  if (!profile) {
+    const reason = "Aapka face register nahi hai. Admin se register ya chhoot lein.";
+    db.prepare(`
+      INSERT OR REPLACE INTO face_verifications (username, exam_id, user_id, status, similarity, reason, snapshot_id, updated_at)
+      VALUES (?, ?, ?, 'unregistered', NULL, ?, NULL, ?)
+    `).run(req.user.username, examId, req.user.user_id, reason, nowText);
+    return res.json({ ok: false, status: "unregistered", reason, autoFail: false });
+  }
+
+  const match = bestFaceMatch(embedding, profile.embeddings);
+  if (match.matched) {
+    db.prepare(`
+      INSERT OR REPLACE INTO face_verifications (username, exam_id, user_id, status, similarity, reason, snapshot_id, updated_at)
+      VALUES (?, ?, ?, 'verified', ?, NULL, NULL, ?)
+    `).run(req.user.username, examId, req.user.user_id, match.similarity, nowText);
+    db.prepare("INSERT INTO logs (username, exam_id, what, time, user_id) VALUES (?, ?, ?, ?, ?)")
+      .run(req.user.username, examId, "Face verify pass (exam start)", nowText, req.user.user_id);
+    return res.json({ ok: true, status: "verified", autoFail: false });
+  }
+
+  const reason = "Chehra registered photo se match nahi hua (admin review ke liye bheja gaya)";
+  const logInfo = db.prepare("INSERT INTO logs (username, exam_id, what, time, user_id) VALUES (?, ?, ?, ?, ?)")
+    .run(req.user.username, examId, "Face mismatch (admin review): Exam start verify", nowText, req.user.user_id);
+  const snapshotId = saveSnapshotFile({
+    username: req.user.username,
+    userId: req.user.user_id,
+    examId,
+    logId: Number(logInfo.lastInsertRowid),
+    kind: "pre_exam_mismatch",
+    similarity: match.similarity,
+    reason,
+    dataUrl: req.body?.snapshot,
+  });
+  db.prepare(`
+    INSERT OR REPLACE INTO face_verifications (username, exam_id, user_id, status, similarity, reason, snapshot_id, updated_at)
+    VALUES (?, ?, ?, 'mismatch', ?, ?, ?, ?)
+  `).run(req.user.username, examId, req.user.user_id, match.similarity, reason, snapshotId, nowText);
+  return res.json({ ok: false, status: "mismatch", reason, autoFail: false });
+});
+
+app.post("/api/face/check", (req, res) => {
+  const examId = Number(req.body?.examId || defaultExamId);
+  const a = finalizeAttemptIfExpired(getAttempt(req.user.username, examId));
+  if (!a || a.score !== null) {
+    return res.json({ ok: true, skipped: true, autoFail: false });
+  }
+  if (getCameraExemption(req.user.username, examId)) {
+    return res.json({ ok: true, skipped: true, autoFail: false });
+  }
+  const profile = getFaceProfileForUser(req.user.username, req.user.user_id);
+  if (!profile) {
+    return res.json({ ok: true, skipped: true, autoFail: false });
+  }
+  const embedding = req.body?.embedding;
+  if (!isValidEmbedding(embedding)) {
+    return res.status(400).json({ error: "Valid face embedding nahi mila" });
+  }
+
+  const match = bestFaceMatch(embedding, profile.embeddings);
+  if (match.matched) {
+    if ((a.face_mismatch_streak || 0) !== 0) {
+      db.prepare("UPDATE attempts SET face_mismatch_streak = 0 WHERE username = ? AND exam_id = ?")
+        .run(a.username, examId);
+    }
+    return res.json({ ok: true, matched: true, streak: 0, autoFail: false });
+  }
+
+  const nextStreak = (a.face_mismatch_streak || 0) + 1;
+  if (nextStreak < FACE_MISMATCH_TRIGGER_STREAK) {
+    db.prepare("UPDATE attempts SET face_mismatch_streak = ? WHERE username = ? AND exam_id = ?")
+      .run(nextStreak, a.username, examId);
+    return res.json({ ok: false, matched: false, streak: nextStreak, needSnapshot: false, autoFail: false });
+  }
+
+  // Lagataar 3 mismatches: sirf admin review ke liye log + snapshot request (auto-fail/auto-submit NAHI)
+  const snapshotToken = randomUUID();
+  const expires = Date.now() + FACE_SNAPSHOT_TOKEN_TTL_MS;
+  const logInfo = db.prepare("INSERT INTO logs (username, exam_id, what, time, user_id) VALUES (?, ?, ?, ?, ?)")
+    .run(
+      req.user.username,
+      examId,
+      "Face mismatch (admin review): Lagataar 3 baar chehra match nahi hua",
+      formatIST(),
+      req.user.user_id
+    );
+  db.prepare(`
+    UPDATE attempts
+    SET face_mismatch_streak = 0, pending_snapshot_token = ?, pending_snapshot_expires = ?,
+        pending_snapshot_log_id = ?, pending_snapshot_similarity = ?
+    WHERE username = ? AND exam_id = ?
+  `).run(snapshotToken, expires, Number(logInfo.lastInsertRowid), match.similarity, a.username, examId);
+
+  return res.json({
+    ok: false,
+    matched: false,
+    streak: 0,
+    flagged: true,
+    needSnapshot: true,
+    snapshotToken,
+    autoFail: false,
+    message: "Chehra match nahi hua — admin review ke liye log save ho gaya (exam band nahi hoga).",
+  });
+});
+
+app.post("/api/face/snapshot", (req, res) => {
+  const examId = Number(req.body?.examId || defaultExamId);
+  const token = String(req.body?.snapshotToken || "");
+  const a = getAttempt(req.user.username, examId);
+  if (!a || !token || a.pending_snapshot_token !== token || Date.now() > Number(a.pending_snapshot_expires || 0)) {
+    return res.status(400).json({ error: "Snapshot token galat ya expire ho gaya" });
+  }
+  const snapshotId = saveSnapshotFile({
+    username: req.user.username,
+    userId: req.user.user_id,
+    examId,
+    logId: a.pending_snapshot_log_id,
+    kind: "mid_exam_mismatch",
+    similarity: a.pending_snapshot_similarity,
+    reason: "Lagataar 3 baar chehra match nahi hua",
+    dataUrl: req.body?.snapshot,
+  });
+  if (!snapshotId) {
+    return res.status(400).json({ error: "Sirf valid JPEG snapshot (max 250 KB) allowed hai" });
+  }
+  db.prepare(`
+    UPDATE attempts
+    SET pending_snapshot_token = NULL, pending_snapshot_expires = NULL,
+        pending_snapshot_log_id = NULL, pending_snapshot_similarity = NULL
+    WHERE username = ? AND exam_id = ?
+  `).run(a.username, examId);
+  res.json({ saved: true, snapshotId });
 });
 
 app.get("/api/questions", (req, res) => {
@@ -394,6 +717,16 @@ app.post("/api/start", (req, res) => {
         return res.status(403).json({
           error: "Exam shuru karne se pehle camera aur face detection chalu karo (ya admin se chhoot lo)",
         });
+      }
+      const faceProfile = getFaceProfileForUser(name, req.user.user_id);
+      if (!exemption && faceProfile) {
+        const fv = getFaceVerification(name, examId);
+        const passed = fv && fv.user_id === req.user.user_id && (fv.status === "verified" || fv.status === "manual_approved");
+        if (!passed) {
+          return res.status(403).json({
+            error: "Exam shuru karne se pehle live face verify karo (ya admin allow ka intezaar karo)",
+          });
+        }
       }
     }
     const ends = Date.now() + exam.duration_minutes * 60 * 1000;
@@ -582,6 +915,18 @@ app.get("/api/admin/report", (req, res) => {
     .prepare("SELECT username, reason, granted_by, granted_at FROM camera_exemptions WHERE exam_id = ?")
     .all(examId);
   const exemptionMap = new Map(exemptions.map((ex) => [ex.username, ex]));
+  const faceVerifications = db.prepare("SELECT * FROM face_verifications WHERE exam_id = ?").all(examId);
+  const fvMap = new Map(faceVerifications.map((f) => [f.username, f]));
+  const faceProfiles = db.prepare("SELECT username, user_id, sample_count FROM face_profiles").all();
+  const fpMap = new Map(faceProfiles.map((p) => [p.username, p]));
+  const rawSnapshots = db
+    .prepare("SELECT id, username, user_id, exam_id, log_id, kind, similarity, reason, review_status, reviewed_by, reviewed_at, review_note, created_at FROM face_snapshots WHERE exam_id = ? ORDER BY id DESC")
+    .all(examId);
+  const snapsByUserId = new Map();
+  for (const s of rawSnapshots) {
+    if (!snapsByUserId.has(s.user_id)) snapsByUserId.set(s.user_id, []);
+    snapsByUserId.get(s.user_id).push(s);
+  }
   const rawEvents = db.prepare("SELECT * FROM logs WHERE exam_id = ? ORDER BY id DESC").all(examId);
   const totalQuestions = getQuestions(examId).length;
 
@@ -604,7 +949,7 @@ app.get("/api/admin/report", (req, res) => {
   }
 
   const events = rawEvents.map((e) => {
-    const item = { ...e, time: formatIST(e.time), isViolation: isViolation(e.what) };
+    const item = { ...e, time: formatIST(e.time), isViolation: isViolation(e.what), needsReview: isReviewFlag(e.what) };
     const matchedUser = e.user_id ? userById.get(e.user_id) : null;
     if (matchedUser) {
       ensureRow(`user:${matchedUser.user_id}`, matchedUser.username, false).logs.push(item);
@@ -619,9 +964,16 @@ app.get("/api/admin/report", (req, res) => {
   const students = [...rowsMap.values()].map((row) => {
     const attempt = row.deleted ? null : attemptMap.get(row.username);
     const exemption = row.deleted ? null : exemptionMap.get(row.username);
+    const userObj = row.deleted ? null : users.find((u) => u.username === row.username);
+    const fp = userObj ? fpMap.get(row.username) : null;
+    const validFp = fp && fp.user_id === userObj.user_id ? fp : null;
+    const fv = userObj ? fvMap.get(row.username) : null;
+    const validFv = fv && fv.user_id === userObj.user_id ? fv : null;
+    const userSnapshots = userObj ? (snapsByUserId.get(userObj.user_id) || []) : [];
     const userLogs = row.logs;
     const attemptViolations = attempt ? (attempt.violation_count || 0) : 0;
     const totalViolationLogs = userLogs.filter((e) => e.isViolation).length;
+    const pendingReviews = userSnapshots.filter((sn) => sn.review_status === "pending").length;
     return {
       rowKey: row.rowKey,
       username: row.username,
@@ -637,13 +989,28 @@ app.get("/api/admin/report", (req, res) => {
       cameraExemptReason: exemption?.reason || null,
       cameraExemptBy: exemption?.granted_by || null,
       cameraExemptAt: exemption?.granted_at || null,
+      faceRegistered: Boolean(validFp),
+      faceVerification: validFv
+        ? {
+            status: validFv.status,
+            similarity: validFv.similarity,
+            reason: validFv.reason,
+            snapshotId: validFv.snapshot_id,
+            reviewedBy: validFv.reviewed_by,
+            reviewedAt: validFv.reviewed_at,
+            reviewNote: validFv.review_note,
+            updatedAt: validFv.updated_at,
+          }
+        : null,
+      faceSnapshots: userSnapshots,
+      pendingReviews,
       status: row.deleted ? "deleted" : getAttemptStatus(attempt),
       logs: userLogs,
     };
   });
 
   const results = attempts.map(({ question_order, question_snapshot, ...rest }) => rest);
-  res.json({ exam, results, events, students, totalQuestions });
+  res.json({ exam, results, events, students, totalQuestions, faceThreshold: FACE_MATCH_THRESHOLD });
 });
 
 app.post("/api/admin/camera-exempt", (req, res) => {
@@ -691,6 +1058,128 @@ app.post("/api/admin/reset", (req, res) => {
   // Sirf attempt delete hota hai (ginti 0 ho jati hai); purane logs safe rehte hain
   db.prepare("DELETE FROM attempts WHERE username = ? AND exam_id = ?").run(username, examId);
   db.prepare("DELETE FROM camera_checks WHERE username = ? AND exam_id = ?").run(username, examId);
+  db.prepare("DELETE FROM face_verifications WHERE username = ? AND exam_id = ?").run(username, examId);
+  res.json({ done: true });
+});
+
+// ---- admin face register, delete, threshold test, manual allow & snapshots ----
+app.post("/api/admin/face/register", (req, res) => {
+  const username = String(req.body?.username || "").trim();
+  const user = db.prepare("SELECT username, role, user_id FROM users WHERE username = ?").get(username);
+  if (!user || user.role !== "student") return res.status(404).json({ error: "Student nahi mila" });
+
+  // Parent consent ke bina face data lena STRICTLY band
+  if (!getParentConsentInfo(user).ok) {
+    return res.status(403).json({ error: "Parent consent ke bina face data register nahi kar sakte." });
+  }
+  if (req.body?.consentConfirmed !== true) {
+    return res.status(400).json({ error: "Confirm karo ki student saamne maujood hai aur registration ke liye sehmat hai." });
+  }
+  const embeddings = req.body?.embeddings;
+  if (!Array.isArray(embeddings) || embeddings.length < 3 || embeddings.length > 5 || !embeddings.every(isValidEmbedding)) {
+    return res.status(400).json({ error: "3 se 5 clear face samples (1024-d embeddings) zaroori hain." });
+  }
+
+  const nowText = formatIST();
+  db.prepare(`
+    INSERT OR REPLACE INTO face_profiles (username, user_id, embeddings_json, sample_count, registered_by, consent_confirmed, registered_at)
+    VALUES (?, ?, ?, ?, ?, 1, ?)
+  `).run(username, user.user_id, JSON.stringify(embeddings), embeddings.length, req.user.username, nowText);
+
+  db.prepare("INSERT INTO logs (username, exam_id, what, time, user_id) VALUES (?, ?, ?, ?, ?)")
+    .run(username, defaultExamId, `Face register kiya (${req.user.username}, ${embeddings.length} samples)`, nowText, user.user_id);
+  res.json({ done: true, sampleCount: embeddings.length });
+});
+
+app.post("/api/admin/face/delete", (req, res) => {
+  const username = String(req.body?.username || "").trim();
+  const user = db.prepare("SELECT username, role, user_id FROM users WHERE username = ?").get(username);
+  if (!user || user.role !== "student") return res.status(404).json({ error: "Student nahi mila" });
+  deleteStudentFaceData(username);
+  db.prepare("INSERT INTO logs (username, exam_id, what, time, user_id) VALUES (?, ?, ?, ?, ?)")
+    .run(username, defaultExamId, `Face data delete kiya (${req.user.username})`, formatIST(), user.user_id);
+  res.json({ done: true });
+});
+
+app.post("/api/admin/face/test-match", (req, res) => {
+  const username = String(req.body?.username || "").trim();
+  const user = db.prepare("SELECT username, role, user_id FROM users WHERE username = ?").get(username);
+  if (!user || user.role !== "student") return res.status(404).json({ error: "Student nahi mila" });
+  const profile = getFaceProfileForUser(username, user.user_id);
+  if (!profile) return res.status(404).json({ error: "Is student ka face register nahi hai" });
+  const embedding = req.body?.embedding;
+  if (!isValidEmbedding(embedding)) return res.status(400).json({ error: "Valid face embedding nahi mila" });
+  const result = bestFaceMatch(embedding, profile.embeddings);
+  res.json({ ...result, threshold: FACE_MATCH_THRESHOLD });
+});
+
+app.post("/api/admin/face/approve", (req, res) => {
+  const username = String(req.body?.username || "").trim();
+  const examId = Number(req.body?.examId || defaultExamId);
+  const reason = String(req.body?.reason || "").trim();
+  if (!getExam(examId)) return res.status(404).json({ error: "Exam nahi mila" });
+  const user = db.prepare("SELECT username, role, user_id FROM users WHERE username = ?").get(username);
+  if (!user || user.role !== "student") return res.status(404).json({ error: "Student nahi mila" });
+  if (reason.length < 3 || reason.length > 300) {
+    return res.status(400).json({ error: "Allow karne ki wajah likhna zaroori hai (3-300 akshar)" });
+  }
+  const nowText = formatIST();
+  const existing = getFaceVerification(username, examId);
+  db.prepare(`
+    INSERT OR REPLACE INTO face_verifications
+      (username, exam_id, user_id, status, similarity, reason, snapshot_id, reviewed_by, reviewed_at, review_note, updated_at)
+    VALUES (?, ?, ?, 'manual_approved', ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    username,
+    examId,
+    user.user_id,
+    existing?.similarity ?? null,
+    existing?.reason ?? reason,
+    existing?.snapshot_id ?? null,
+    req.user.username,
+    nowText,
+    reason,
+    nowText
+  );
+  db.prepare("INSERT INTO logs (username, exam_id, what, time, user_id) VALUES (?, ?, ?, ?, ?)")
+    .run(username, examId, `Face allow kiya (${req.user.username}): ${reason}`, nowText, user.user_id);
+  res.json({ done: true });
+});
+
+app.get("/api/admin/snapshots/:id", (req, res) => {
+  const id = Number(req.params.id);
+  const row = db.prepare("SELECT file_name FROM face_snapshots WHERE id = ?").get(id);
+  if (!row) return res.status(404).json({ error: "Snapshot nahi mila" });
+  const filePath = safeSnapshotPath(row.file_name);
+  if (!filePath || !fs.existsSync(filePath)) return res.status(404).json({ error: "Snapshot file nahi mili" });
+  res.setHeader("Content-Type", "image/jpeg");
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  fs.createReadStream(filePath).pipe(res);
+});
+
+app.post("/api/admin/snapshots/review", (req, res) => {
+  const id = Number(req.body?.id);
+  const status = String(req.body?.reviewStatus || "");
+  const note = String(req.body?.note || "").trim().slice(0, 300);
+  if (!["ok", "suspicious"].includes(status)) {
+    return res.status(400).json({ error: "Review status 'ok' ya 'suspicious' hona chahiye" });
+  }
+  const info = db.prepare(`
+    UPDATE face_snapshots
+    SET review_status = ?, reviewed_by = ?, reviewed_at = ?, review_note = ?
+    WHERE id = ?
+  `).run(status, req.user.username, formatIST(), note || null, id);
+  if (info.changes === 0) return res.status(404).json({ error: "Snapshot nahi mila" });
+  res.json({ done: true });
+});
+
+app.post("/api/admin/snapshots/delete", (req, res) => {
+  const id = Number(req.body?.id);
+  const row = db.prepare("SELECT file_name FROM face_snapshots WHERE id = ?").get(id);
+  if (!row) return res.status(404).json({ error: "Snapshot nahi mila" });
+  deleteSnapshotFile(row.file_name);
+  db.prepare("DELETE FROM face_snapshots WHERE id = ?").run(id);
   res.json({ done: true });
 });
 
@@ -726,11 +1215,18 @@ app.get("/api/admin/users", (req, res) => {
   const students = db.prepare("SELECT username, role, user_id FROM users WHERE role = 'student' ORDER BY username").all();
   const consents = db.prepare("SELECT * FROM parent_consents").all();
   const consentMap = new Map(consents.map((c) => [c.username, c]));
+  const profiles = db.prepare("SELECT username, user_id, sample_count, registered_by, registered_at FROM face_profiles").all();
+  const profileMap = new Map(profiles.map((p) => [p.username, p]));
   res.json(students.map((s) => {
     const c = consentMap.get(s.username);
     const valid = c && c.user_id === s.user_id ? c : null;
+    const fp = profileMap.get(s.username);
+    const validFp = fp && fp.user_id === s.user_id ? fp : null;
     return {
       username: s.username,
+      faceSamples: validFp ? validFp.sample_count : 0,
+      faceRegisteredAt: validFp ? validFp.registered_at : null,
+      faceRegisteredBy: validFp ? validFp.registered_by : null,
       parentConsent: valid
         ? {
             parentName: valid.parent_name,
@@ -822,6 +1318,7 @@ app.post("/api/admin/users/delete", (req, res) => {
   const name = String(req.body?.username || "");
   const user = db.prepare("SELECT role FROM users WHERE username = ?").get(name);
   if (user?.role !== "student") return res.status(400).json({ error: "Student nahi mila" });
+  deleteStudentFaceData(name);
   for (const table of ["tokens", "attempts", "camera_checks", "camera_exemptions", "parent_consents", "users"]) {
     db.prepare(`DELETE FROM ${table} WHERE username = ?`).run(name);
   }
