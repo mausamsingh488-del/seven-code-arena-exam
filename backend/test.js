@@ -26,12 +26,13 @@ let server;
 let adminToken;
 let studentToken;
 
-async function call(url, token, body) {
+async function call(url, token, body, extraHeaders = {}) {
   const res = await fetch(BASE + url, {
     method: body ? "POST" : "GET",
     headers: {
       "Content-Type": "application/json",
       ...(token ? { Authorization: "Bearer " + token } : {}),
+      ...extraHeaders,
     },
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(5000),
@@ -64,6 +65,7 @@ before(async () => {
       ...process.env,
       PORT: String(port),
       DB_PATH: dbPath,
+      TRUST_PROXY: "1",
       ADMIN_USER: adminUser,
       ADMIN_PASS: adminPass,
       DEMO_USER: studentUser,
@@ -314,7 +316,7 @@ describe("Multiple exams aur violation limit", () => {
     assert.equal(rowExam1.status, "submit ho gaya");
   });
 
-  it("violation_limit = 0 par auto-submit band rehta hai aur report violations 0 dikhata hai", async () => {
+  it("violation_limit = 0 par violations ginte hain par auto-submit band rehta hai", async () => {
     const created = await call("admin/exams", adminToken, {
       title: "Practice Exam",
       duration_minutes: 5,
@@ -323,13 +325,16 @@ describe("Multiple exams aur violation limit", () => {
     const examId = created.data.id;
     await call("start", studentToken, { examId });
     const ev = await call("event", studentToken, { examId, what: "Tab chhoda" });
-    assert.equal(ev.data.counted, false);
+    assert.equal(ev.data.counted, true);
+    assert.equal(ev.data.violations, 1);
     assert.equal(ev.data.autoSubmitted, false);
     assert.equal(ev.data.limit, 0);
+    assert.equal(ev.data.remaining, null);
 
     const rep = await call("admin/report?examId=" + examId, adminToken);
     const stuRow = rep.data.students.find((s) => s.username === studentUser);
-    assert.equal(stuRow.violations, 0);
+    assert.equal(stuRow.violations, 1);
+    assert.equal(stuRow.status, "chal raha hai");
     assert.equal(rep.data.events.length, 1);
   });
 
@@ -588,6 +593,152 @@ describe("Single active login per student", () => {
   });
 });
 
+describe("Bug fixes regression checks", () => {
+  it("time khatam hone par server bina /api/submit ke saved answers se score banata hai", async () => {
+    const u = "exp_" + randomBytes(4).toString("hex");
+    const p = randomBytes(12).toString("hex");
+    await call("admin/users", adminToken, { username: u, password: p });
+    const lg = await call("login", "", { username: u, password: p });
+
+    const created = await call("admin/exams", adminToken, {
+      title: "Auto Score Exam",
+      duration_minutes: 5,
+      violation_limit: 5,
+    });
+    const examId = created.data.id;
+    await call("admin/questions", adminToken, { examId, text: "Q1", options: ["A", "B"], answer: "A" });
+    await call("admin/questions", adminToken, { examId, text: "Q2", options: ["C", "D"], answer: "D" });
+
+    await call("start", lg.data.token, { examId });
+    const qs = (await call("questions?examId=" + examId, lg.data.token)).data;
+    const q1 = qs.find((q) => q.text === "Q1");
+    await call("save", lg.data.token, { examId, answers: { [q1.id]: "A" } });
+
+    const testDb = new DatabaseSync(dbPath);
+    testDb.prepare("UPDATE attempts SET ends = ? WHERE username = ? AND exam_id = ?")
+      .run(Date.now() - 10_000, u, examId);
+    testDb.close();
+
+    // Seedha report maango (koi submit call nahi hui) -> server khud score bana de
+    const rep = await call("admin/report?examId=" + examId, adminToken);
+    const row = rep.data.students.find((s) => s.username === u);
+    assert.equal(row.status, "submit ho gaya");
+    assert.equal(row.score, 1);
+    assert.equal(row.total, 2);
+  });
+
+  it("attempt start par questions ka snapshot save hota hai (delete/edit ke baad bhi safe)", async () => {
+    const u = "snap_" + randomBytes(4).toString("hex");
+    const p = randomBytes(12).toString("hex");
+    await call("admin/users", adminToken, { username: u, password: p });
+    const lg = await call("login", "", { username: u, password: p });
+
+    const created = await call("admin/exams", adminToken, {
+      title: "Snapshot Exam",
+      duration_minutes: 5,
+      violation_limit: 5,
+    });
+    const examId = created.data.id;
+    await call("admin/questions", adminToken, { examId, text: "Original Q1", options: ["Yes", "No"], answer: "Yes" });
+    await call("admin/questions", adminToken, { examId, text: "Original Q2", options: ["Red", "Blue"], answer: "Blue" });
+
+    await call("start", lg.data.token, { examId });
+    const beforeQs = (await call("questions?examId=" + examId, lg.data.token)).data;
+    const q1 = beforeQs.find((q) => q.text === "Original Q1");
+    const q2 = beforeQs.find((q) => q.text === "Original Q2");
+    assert.ok(beforeQs.every((q) => !("answer" in q)));
+
+    // Bank se Q2 delete karo aur Q1 ka text & answer badal do
+    await call("admin/questions/delete", adminToken, { id: q2.id });
+    const testDb = new DatabaseSync(dbPath);
+    testDb.prepare("UPDATE questions SET text = ?, answer = ? WHERE id = ?")
+      .run("Edited Q1", "No", q1.id);
+    testDb.close();
+
+    // Student ko reload par purana snapshot hi dikhe aur scoring purane answer se ho
+    const afterQs = (await call("questions?examId=" + examId, lg.data.token)).data;
+    assert.deepEqual(afterQs, beforeQs);
+
+    const submitted = await call("submit", lg.data.token, {
+      examId,
+      answers: { [q1.id]: "Yes", [q2.id]: "Blue" },
+    });
+    assert.equal(submitted.status, 200);
+    assert.equal(submitted.data.score, 2);
+    assert.equal(submitted.data.total, 2);
+  });
+
+  it("login lock naam + IP par lagta hai", async () => {
+    const u = "iplock_" + randomBytes(4).toString("hex");
+    const p = randomBytes(12).toString("hex");
+    await call("admin/users", adminToken, { username: u, password: p });
+
+    const u2 = "other_" + randomBytes(4).toString("hex");
+    const p2 = randomBytes(12).toString("hex");
+    await call("admin/users", adminToken, { username: u2, password: p2 });
+
+    const ip1 = { "X-Forwarded-For": "203.0.113.10" };
+    const ip2 = { "X-Forwarded-For": "203.0.113.20" };
+
+    for (let i = 0; i < 5; i++) {
+      assert.equal((await call("login", "", { username: u, password: "wrong-" + i }, ip1)).status, 401);
+    }
+    // Same user + same IP locked
+    assert.equal((await call("login", "", { username: u, password: p }, ip1)).status, 429);
+    // Same user + alag IP unlocked
+    assert.equal((await call("login", "", { username: u, password: p }, ip2)).status, 200);
+    // Alag user + same IP1 unlocked
+    assert.equal((await call("login", "", { username: u2, password: p2 }, ip1)).status, 200);
+  });
+
+  it("logout par server token database se delete hota hai", async () => {
+    const u = "lout_" + randomBytes(4).toString("hex");
+    const p = randomBytes(12).toString("hex");
+    await call("admin/users", adminToken, { username: u, password: p });
+    const lg = await call("login", "", { username: u, password: p });
+    const tk = lg.data.token;
+
+    const testDb1 = new DatabaseSync(dbPath, { readOnly: true });
+    assert.equal(testDb1.prepare("SELECT COUNT(*) as c FROM tokens WHERE token = ?").get(tk).c, 1);
+    testDb1.close();
+
+    assert.equal((await call("logout", tk, {})).status, 200);
+    assert.equal((await call("exams", tk)).status, 401);
+
+    const testDb2 = new DatabaseSync(dbPath, { readOnly: true });
+    assert.equal(testDb2.prepare("SELECT COUNT(*) as c FROM tokens WHERE token = ?").get(tk).c, 0);
+    testDb2.close();
+  });
+
+  it("student delete ke baad purane logs naye same-naam account mein nahi dikhte", async () => {
+    const sameName = "reuse_" + randomBytes(3).toString("hex");
+    const pass1 = randomBytes(12).toString("hex");
+    const pass2 = randomBytes(12).toString("hex");
+
+    await call("admin/users", adminToken, { username: sameName, password: pass1 });
+    const lg1 = await call("login", "", { username: sameName, password: pass1 });
+    await call("start", lg1.data.token, { examId: 1 });
+    await call("event", lg1.data.token, { examId: 1, what: "Tab chhoda" });
+
+    // Student delete karo -> purane logs DB mein safe par user deleted
+    assert.equal((await call("admin/users/delete", adminToken, { username: sameName })).status, 200);
+
+    // Same naam se naya student banao
+    assert.equal((await call("admin/users", adminToken, { username: sameName, password: pass2 })).status, 200);
+
+    const rep = await call("admin/report?examId=1", adminToken);
+    const activeRow = rep.data.students.find((s) => s.username === sameName && !s.deleted);
+    const deletedRow = rep.data.students.find((s) => s.username === sameName && s.deleted);
+
+    assert.ok(activeRow);
+    assert.equal(activeRow.logs.length, 0);
+    assert.equal(activeRow.status, "shuru nahi hua");
+    assert.ok(deletedRow);
+    assert.equal(deletedRow.logs.length, 1);
+    assert.equal(deletedRow.logs[0].what, "Tab chhoda");
+  });
+});
+
 describe("Database migration (idempotent)", () => {
   it("purani schema ko do baar migrate karne par bhi data safe rehta hai", () => {
     const legacy = new DatabaseSync(legacyDbPath);
@@ -636,6 +787,14 @@ describe("Database migration (idempotent)", () => {
     assert.ok(attCols.some((c) => c.name === "auto_submitted"));
     assert.ok(attCols.some((c) => c.name === "last_violation_at"));
     assert.ok(attCols.some((c) => c.name === "question_order"));
+    assert.ok(attCols.some((c) => c.name === "question_snapshot"));
+
+    const userCols = migrated.prepare("PRAGMA table_info(users)").all();
+    assert.ok(userCols.some((c) => c.name === "user_id"));
+    const oldUser = migrated.prepare("SELECT user_id FROM users WHERE username = 'old_stu'").get();
+    assert.ok(oldUser.user_id);
+    const oldLog = migrated.prepare("SELECT user_id FROM logs WHERE username = 'old_stu'").get();
+    assert.equal(oldLog.user_id, oldUser.user_id);
     migrated.close();
   });
 });

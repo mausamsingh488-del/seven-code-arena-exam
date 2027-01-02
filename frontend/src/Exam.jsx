@@ -52,15 +52,17 @@ export default function Exam() {
     if (!selected || resultRef.current) return;
     try {
       const data = await api("event", { examId: selected.id, what });
-      if (data.limit > 0) {
-        setViolationInfo({ count: data.violations, limit: data.limit });
-      }
+      setViolationInfo({ count: data.violations, limit: data.limit });
       if (data.autoSubmitted && data.result) {
         setWarning("");
         setResult(data.result);
       } else if (data.counted && data.limit > 0) {
         setWarning(
           `Warning: ${what} (${data.violations}/${data.limit}). Bachi hui chances: ${data.remaining}`
+        );
+      } else if (data.counted) {
+        setWarning(
+          `Warning: ${what} (Violation #${data.violations}). Auto-submit band hai.`
         );
       }
     } catch {
@@ -338,9 +340,9 @@ export default function Exam() {
       <div className="exam-topbar">
         <h1 className="exam-title">{exam.title}</h1>
         <div className="exam-status-row">
-          {violationInfo.limit > 0 && (
+          {(violationInfo.limit > 0 || violationInfo.count > 0) && (
             <span className={violationInfo.count > 0 ? "badge error" : "badge"}>
-              Violations: {violationInfo.count}/{violationInfo.limit}
+              Violations: {violationInfo.count}{violationInfo.limit > 0 ? `/${violationInfo.limit}` : ""}
             </span>
           )}
           {screen ? (

@@ -6,13 +6,14 @@ Online exam aur proctoring system jisme student ke browser mein camera/face dete
 
 ### Main Features
 
-- Role-based login (`admin` / `student`) with 5-attempt lockout (5 min)
-- Consent screen, server-side timer, auto-save, question palette & mark for review
+- Role-based login (`admin` / `student`) with 5-attempt lockout (5 min, per `username + IP`), server-side `POST /api/logout`, aur student ke liye single active login (`"Doosri jagah se login"` log)
+- Consent screen, server-side timer (time khatam hone par saved answers se automatic score), auto-save, question palette & mark for review
+- Har student ko questions aur options random order mein + attempt start par frozen question snapshot
 - Screen share (`Entire Screen`) check + browser-only MediaPipe face detection
-- Multiple exams: title, duration (minutes), violation limit (`0` = band), chalu/band toggle
+- Multiple exams: title, duration (minutes), violation limit (`0` = auto-submit band, par violations count hote hain), question limit (`0` = saare sawaal), chalu/band toggle
 - `/api/questions` student ko tabhi milta hai jab attempt shuru ho chuka ho (admin ko chhod kar)
 - Violation limit warning, 4s burst dedupe, last saved answers se server-side auto-submit
-- Admin report + CSV download (safe escaping): violations count auto-submit counter ke barabar, logs time `Asia/Kolkata` (IST) mein, purane logs delete nahi hote
+- Admin report + CSV download (safe escaping): violations count auto-submit counter ke barabar, logs time `Asia/Kolkata` (IST) mein, purane logs delete nahi hote aur `user_id` se deleted accounts ke logs naye same-naam account se alag rehte hain
 
 ---
 
@@ -80,6 +81,7 @@ Server startup par agar `ADMIN_USER` aur `ADMIN_PASS` set hon, to `db.js` automa
 |---|---|---|
 | `PORT` | `5000` | Server port (hosting platform khud set karta hai) |
 | `DB_PATH` | `exam.db` (`backend/exam.db`) | SQLite database file ka path (production mein persistent disk path dein, e.g. `/data/exam.db`) |
+| `TRUST_PROXY` | *(off)* | `1` set karein agar app Render/Railway reverse proxy ke peeche ho (real client IP `username + IP` lockout ke liye) |
 | `ADMIN_USER` | *(none)* | Startup par admin username seed/update karne ke liye |
 | `ADMIN_PASS` | *(none)* | Admin password (8+ strong characters) |
 | `DEMO_USER` | *(none)* | Optional student username seed/update karne ke liye |
@@ -95,7 +97,7 @@ Server startup par agar `ADMIN_USER` aur `ADMIN_PASS` set hon, to `db.js` automa
 npm test
 ```
 
-- `backend/test.js` built-in `node:test` use karta hai (koi extra library nahi) — **12 automated tests** (4 suites) cover karte hain: login/lockout, 401/403, `/api/questions` start guard, answer hiding, save/submit/late lock, multiple exams, violation limit dedupe/auto-submit, report/reset sync, IST log time aur idempotent migration.
+- `backend/test.js` built-in `node:test` use karta hai (koi extra library nahi) — **21 automated tests** (7 suites) cover karte hain: login/lockout (`username + IP`), logout token delete, single active login, 401/403, `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen question snapshot, save/submit/late auto-scoring, multiple exams, violation limit (`0` par counting ON, auto-submit OFF), dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
 - Test apna alag temporary `DB_PATH` (`os.tmpdir()`), alag port aur random passwords use karta hai.
 - Asli `backend/exam.db` ko **bilkul touch nahi karta**, aur kaam khatam hone par temporary folder delete kar deta hai.
 

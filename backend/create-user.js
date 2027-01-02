@@ -7,7 +7,9 @@ if (!username || !password) {
   process.exit(1);
 }
 
+const existing = db.prepare("SELECT user_id FROM users WHERE username = ?").get(username);
+const userId = existing?.user_id || randomUUID();
 const salt = randomUUID();
-db.prepare("INSERT OR REPLACE INTO users VALUES (?, ?, ?, ?)")
-  .run(username, salt, hashPassword(password, salt), role);
+db.prepare("INSERT OR REPLACE INTO users (username, salt, hash, role, user_id) VALUES (?, ?, ?, ?, ?)")
+  .run(username, salt, hashPassword(password, salt), role, userId);
 console.log("User ban gaya:", username, role);

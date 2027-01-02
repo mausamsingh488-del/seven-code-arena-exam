@@ -138,30 +138,28 @@ flowchart TD
 
 ## 4. Har feature kaise kaam karta hai
 
-### 4.1 Login, Roles aur Login Attempt Limit
+### 4.1 Login, Roles, Single Session, Logout aur Login Attempt Limit
 - **Files & Functions:**
-  - Backend: `backend/db.js` → `hashPassword(password, salt)`, `seedUser(username, password, role)`
-  - Backend: `backend/server.js` → `POST /api/login`, global auth middleware `app.use("/api", ...)`, admin guard `app.use("/api/admin", ...)`
+  - Backend: `backend/db.js` → `hashPassword(password, salt)`, `seedUser(username, password, role)` (existing `user_id` preserve karta hai)
+  - Backend: `backend/server.js` → `POST /api/login`, `POST /api/logout`, `getFailKey(username, req)`, global auth middleware `app.use("/api", ...)`, admin guard `app.use("/api/admin", ...)`
   - Frontend: `frontend/src/App.jsx` → `login()`, `logout()`
   - Frontend: `frontend/src/api.js` → `api(url, body)`
 - **Kaise kaam karta hai:**
-  - Password plain text mein save nahi hota — har user ka random `salt` (`randomUUID()`) aur `scryptSync(password, salt, 32).toString("hex")` hash `users` table mein store hota hai.
-  - Galat attempts ek in-memory `Map` (`fails`) mein `username` ke hisaab se count hote hain. **`MAX_TRIES = 5`** galat koshish ke baad **`LOCK_TIME = 5 * 60 * 1000` (5 min)** ke liye HTTP `429` return hota hai (sahi password par bhi).
-  - Sahi login par `fails.delete(username)` hota hai, `randomUUID()` token banta hai aur `tokens` table mein **8 ghante** (`8 * 60 * 60 * 1000` ms) ki expiry ke saath save hota hai.
-  - Frontend `token` aur `role` ko `sessionStorage` mein rakhta hai. `api.js` har request mein `Authorization: Bearer <token>` bhejta hai.
-  - Kisi bhi non-login API se `401` aane par `api.js` `sessionStorage.clear()` karke `location.reload()` karta hai.
-  - `/api/admin/*` par middleware `req.user.role !== "admin"` hone par `403` return karta hai.
+  - Password plain text mein save nahi hota — har user ka random `salt` (`randomUUID()`) aur `scryptSync(password, salt, 32).toString("hex")` hash `users` table mein store hota hai. Har account ko immutable `user_id` (UUID) milta hai.
+  - Galat attempts ek in-memory `Map` (`fails`) mein **`username + IP`** key (`getFailKey`) ke hisaab se count hote hain (`TRUST_PROXY=1` hone par `req.ip` reverse-proxy `X-Forwarded-For` se aata hai). **`MAX_TRIES = 5`** galat koshish ke baad **`LOCK_TIME = 5 * 60 * 1000` (5 min)** ke liye HTTP `429` return hota hai.
+  - Student (`role === "student"`) ka **ek time par ek hi login** rehta hai: naye login par purane tokens delete hote hain (exam attempt aur saved answers safe rehte hain), aur agar koi unexpired token band hua to active attempt(s) (ya `defaultExamId`) mein `"Doosri jagah se login"` log save hota hai. Admin ke multiple sessions allowed hain.
+  - `POST /api/logout` current Bearer token ko database `tokens` table se turant delete karta hai, taaki normal Logout → Login par false `"Doosri jagah se login"` log na aaye.
+  - Frontend `token` aur `role` ko `sessionStorage` mein rakhta hai. `api.js` har request mein `Authorization: Bearer <token>` bhejta hai. Non-login `401` par local session clear karke reload hota hai.
 
-### 4.2 Timer
+### 4.2 Timer aur Auto-Finalize
 - **Files & Functions:**
-  - Backend: `backend/server.js` → `POST /api/start`, `isLate(a)`
+  - Backend: `backend/server.js` → `POST /api/start`, `isLate(a)`, `finalizeAttemptIfExpired(attempt)`, `finalizeAllExpiredAttempts()`
   - Frontend: `frontend/src/Exam.jsx` → `start()`, `formatTime(sec)`, timer `useEffect` (`setInterval` every `500` ms)
 - **Kaise kaam karta hai:**
   - Timer **server par tay hota hai**: pehli baar exam start karne par `ends = Date.now() + exam.duration_minutes * 60 * 1000` database ke `attempts` table mein save hota hai.
-  - Page refresh ya dobara `POST /api/start` karne par naya timer nahi banta — server `timeLeft = Math.max(0, Math.ceil((a.ends - Date.now()) / 1000))` wapas bhejta hai.
-  - Frontend `endsAt = Date.now() + data.timeLeft * 1000` se countdown chalata hai aur `MM:SS` dikhata hai (`<= 60` sec par `.timer-pill.low` laal rang).
+  - Page refresh ya dobara `POST /api/start` karne par naya timer nahi banta — server `timeLeft` wapas bhejta hai.
   - Server **`5000` ms (5 second) grace window** deta hai: `isLate(a) = Date.now() > a.ends + 5000`.
-  - `timeLeft === 0` hone par frontend automatically `submit()` call karta hai.
+  - **Server-side auto-score:** Time khatam hone par agar student browser band bhi kar de, server startup par, har `30s` background sweep mein, aur API reads se pehle `finalizeAllExpiredAttempts()` chala kar saved answers se khud score calculate karke `attempts.score` save kar deta hai (`WHERE score IS NULL` race-safe).
 
 ### 4.3 Auto-Save, Question Palette aur Mark for Review
 - **Files & Functions:**
@@ -173,15 +171,16 @@ flowchart TD
   - Success par `"Saved ✓"` (hara), failure par `"Save nahi hua"` (laal) dikhta hai.
   - Question palette colors: **review** (`#d97706`, orange), **answered** (`#16a34a`, green), **empty** (`#4b5563`, slate). `marked` state sirf frontend memory mein rehta hai (refresh par reset hota hai).
 
-### 4.4 Scoring
+### 4.4 Random Order, Question Snapshot aur Scoring
 - **Files & Functions:**
-  - Backend: `backend/server.js` → `gradeAttempt(examId, answersObj)`, `POST /api/submit`, `GET /api/questions`
+  - Backend: `backend/server.js` → `shuffle(items)`, `buildQuestionOrderAndSnapshot(examId, questionLimit)`, `getAttemptQuestions(examId, attempt)`, `gradeAttempt(examId, answersObj, attempt)`, `POST /api/submit`, `GET /api/questions`
   - Frontend: `frontend/src/Exam.jsx` → `submit()`
 - **Kaise kaam karta hai:**
-  - `GET /api/questions` response se `answer` field hata kar bhejta hai (`({ answer, ...rest }) => rest`). Non-admin user ko yeh route tabhi questions deta hai jab uska us exam mein attempt shuru ho chuka ho (warna `403 "Pehle exam shuru karo"`).
-  - `gradeAttempt(examId, answersObj)` sirf us `examId` ke questions uthata hai aur `answersObj[q.id] === q.answer` match karke `score` aur `total` nikaalta hai.
-  - `POST /api/submit` mein agar attempt pehle se submit ho chuka hai (`score !== null`), to dobara grade nahi karta — saved score wahi return karta hai (double-submit safe).
-  - Agar time khatam ho chuka ho (`isLate(a)`), to server request body ke answers ko **ignore** karke database mein last saved `a.answers` se hi score nikaalta hai.
+  - Attempt start hote waqt `crypto.randomInt` Fisher-Yates shuffle se `question_limit` (`0` = saare) ke hisaab se questions aur unke options random order mein chune jate hain.
+  - Poora frozen snapshot (`[{ id, text, options, answer }]`) `attempts.question_snapshot` mein (aur `question_order` compatibility ke liye) save hota hai. Reload par wahi order aur exact snapshot text/options milte hain; baad mein question bank edit/delete karne se purane attempts nahi bigadte.
+  - `GET /api/questions` response se `answer` field hata kar bhejta hai. Non-admin ko yeh route tabhi questions deta hai jab attempt shuru ho chuka ho (`403` otherwise).
+  - `save` aur `gradeAttempt()` sirf us attempt ke assigned snapshot questions par kaam karte hain (extra question IDs ignore hote hain). Option text se grading hone ke karan shuffled options par scoring bilkul sahi rehti hai.
+  - Double-submit safe hai aur time khatam hone par saved answers se hi score banta hai.
 
 ### 4.5 Screen Share Check
 - **Files & Functions:**
@@ -216,11 +215,11 @@ flowchart TD
   - Non-violations (`NON_VIOLATIONS` Set): **`"Wapas aaya"`**, **`"Fullscreen on"`**, **`"Chehra wapas theek"`**. Khali string bhi violation nahi maani jati.
   - Baaki saare logged events (jaise `"Tab chhoda"`, `"Fullscreen band"`, `"Screen share band"`, `"Chehra nahi dikha"`, `"Ek se zyada chehre"`, `"Camera nahi chala"`, `"Camera band ho gaya"`) violation maane jate hain.
   - **Client-side safety:** `popupOpenRef` ya `ignoreEventsUntilRef` (screen share picker/camera permission popup ke baad `2000` ms, aur `start()` ke fullscreen transition par `2500` ms, aur result ke baad `2000` ms) ke dauran `visibilitychange` (`hidden`), `fullscreenchange` (exit), aur `screen.onended` violation nahi bhejte.
-  - **Server-side dedupe:** Har event `logs` table mein **hamesha save** hota hai, par attempt ka `violation_count` tabhi badhta hai jab:
+  - **Server-side dedupe:** Har event `logs` table mein **hamesha save** hota hai (`user_id` ke saath), par attempt ka `violation_count` tabhi badhta hai jab:
     1. Attempt maujood ho aur submit na hua ho (`score === null`),
     2. `isViolation(what)` `true` ho,
-    3. `exam.violation_limit > 0` ho,
-    4. Pichhle counted violation ko **`4000` ms (`VIOLATION_COOLDOWN_MS`)** guzar chuke hon.
+    3. Pichhle counted violation ko **`4000` ms (`VIOLATION_COOLDOWN_MS`)** guzar chuke hon.
+  - **`violation_limit = 0` par bhi violations count hote hain**; sirf auto-submit band rehta hai (`limit > 0 && count >= limit` par hi auto-submit hota hai).
   - Isse tab badalne ke turant baad aane wala `"Fullscreen band"` ek hi ghatna ki tarah **ek baar** count hota hai.
 
 ### 4.8 Auto-Submit
@@ -273,6 +272,7 @@ flowchart TD
 | `salt` | `TEXT` | — | Per-user random UUID salt |
 | `hash` | `TEXT` | — | `scryptSync(password, salt, 32)` hex hash |
 | `role` | `TEXT` | — | `"admin"` ya `"student"` |
+| `user_id` | `TEXT` | *(added by migration)* | Immutable UUID (deleted student ke purane logs naye same-naam account se alag rakhne ke liye) |
 
 ### 5.2 `tokens`
 | Column | Type | Constraint | Kaam |
@@ -288,7 +288,8 @@ flowchart TD
 | `title` | `TEXT` | `NOT NULL` | Exam ka naam |
 | `duration_minutes` | `INTEGER` | `NOT NULL` | Duration minutes mein |
 | `active` | `INTEGER` | `NOT NULL DEFAULT 1` | `1` = chalu, `0` = band |
-| `violation_limit` | `INTEGER` | `NOT NULL DEFAULT 5` | Max violations (`0` = auto-submit band) |
+| `violation_limit` | `INTEGER` | `NOT NULL DEFAULT 5` | Max violations (`0` = auto-submit band, violations count hote hain) |
+| `question_limit` | `INTEGER` | `NOT NULL DEFAULT 0` | Bank se kitne random sawaal per student (`0` = saare) |
 
 ### 5.4 `questions`
 | Column | Type | Constraint | Kaam |
@@ -310,6 +311,8 @@ flowchart TD
 | `violation_count` | `INTEGER` | `NOT NULL DEFAULT 0` | Current attempt ke counted violations |
 | `auto_submitted` | `INTEGER` | `NOT NULL DEFAULT 0` | `1` = violation limit par auto-submit hua |
 | `last_violation_at` | `INTEGER` | `NOT NULL DEFAULT 0` | Last counted violation ka timestamp (ms, cooldown ke liye) |
+| `question_order` | `TEXT` | *(added by migration)* | JSON array `[{ id, options }]` (backward compatibility) |
+| `question_snapshot` | `TEXT` | *(added by migration)* | Frozen JSON snapshot `[{ id, text, options, answer }]` attempt start ke waqt ka |
 
 ### 5.6 `logs`
 | Column | Type | Constraint | Kaam |
@@ -319,6 +322,7 @@ flowchart TD
 | `what` | `TEXT` | — | Event message (e.g. `"Tab chhoda"`) |
 | `time` | `TEXT` | — | India time (`Asia/Kolkata`) string via `formatIST()` (`DD/MM/YYYY, HH:MM:SS am/pm IST`) |
 | `exam_id` | `INTEGER` | *(added by migration)* | Kis exam ka log hai (`exams.id`) |
+| `user_id` | `TEXT` | *(added by migration)* | Jis account (`users.user_id`) ka log hai — delete ke baad same-naam naye account se mix nahi hota |
 
 ### Local `exam.db` mein dikhi purani unused tables
 Current code inko create ya query **nahi** karta (migration mein touch nahi ki gayi hain):
@@ -342,7 +346,8 @@ Auth header (except `/api/login`): `Authorization: Bearer <token>`
 
 | Method | Route | Kaun use kar sakta hai | Kya karti hai |
 |---|---|---|---|
-| `POST` | `/api/login` | Public | `{ username, password }` check; 5 galat tries par `429` lock (5 min); sahi hone par `{ token, role }` (8 hr expiry) |
+| `POST` | `/api/login` | Public | `{ username, password }` check; 5 galat tries par `429` lock (`username + IP`, 5 min); student ka purana active token band karke `"Doosri jagah se login"` log; `{ token, role }` |
+| `POST` | `/api/logout` | Logged-in user | Current Bearer token `tokens` table se delete karti hai |
 | `GET` | `/api/exams` | Logged-in user | Sirf `active = 1` exams list (`id`, `title`, `duration_minutes`, `violation_limit`, `questionCount`, `status`, `score`, `total`, `autoSubmitted`, `timeLeft`) |
 | `GET` | `/api/questions?examId=...` | Logged-in user (admin ya started attempt wala student) | Exam ke questions **bina `answer`** field ke; non-admin ke liye band exam + no attempt par `403 "Yeh exam band hai"` aur bina start kiye `403 "Pehle exam shuru karo"` |
 | `POST` | `/api/start` | Logged-in user | Attempt banati/reload karti hai; server-side `ends` tay karti hai; returns `{ examId, title, duration_minutes, violationLimit, violationCount, timeLeft, answers, result }` |
@@ -404,11 +409,7 @@ node create-user.js <student-name> <strong-password> student
 npm test        # root se -> cd backend && npm test -> node --test test.js
 ```
 
-`backend/test.js` ke 4 suites (12 tests):
-1. **Login aur access control:** galat password `401`, 5 tries ke baad `429` lock, invalid token `401`, student ko admin APIs par `403`, student bina start kiye `GET /api/questions` par `403` (admin ko `200`), start ke baad student ko `200` aur questions mein `answer` hidden.
-2. **Exam save, submit aur time lock:** save/reload/submit/double-submit, expired `ends` ke baad save `400` aur submit sirf last saved answers se grade.
-3. **Multiple exams aur violation limit:** create/edit/band-chalu, inactive `403`, non-violations ignored, 4s burst dedupe, report `violations === attemptViolations` (logs safe), 2nd violation par auto-submit (last saved answers se), report `"auto-submit"`, reset par ginti 0 & logs safe, `limit = 0` par auto-submit band + report violations `0`, `Asia/Kolkata` (IST) log save + UTC ISO conversion, question add/delete.
-4. **Database migration (idempotent):** legacy schema temp DB par `db.js` 2 baar run karke verify.
+`backend/test.js` ke 7 suites (**21 tests**) cover karte hain: login/lockout (`username + IP`), logout token DB delete, single active login + `"Doosri jagah se login"` log, 401/403, `/api/questions` start guard, answer hiding, random question/option order + `question_limit`, frozen `question_snapshot`, server auto-scoring on expiry, multiple exams, `violation_limit = 0` counting + auto-submit off, 4s dedupe/auto-submit, report/reset sync, deleted account log isolation (`user_id`), IST log time aur idempotent migration.
 
 Test apna temporary `DB_PATH` (`os.tmpdir()`), random port (`5055–5454`), aur random passwords use karta hai — asli `exam.db` ko touch nahi karta.
 

@@ -4,12 +4,30 @@ const { randomUUID, randomInt } = require("node:crypto");
 const { db, hashPassword, defaultExamId } = require("./db");
 
 const app = express();
+if (process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true") {
+  app.set("trust proxy", 1);
+}
 app.use(express.json());
 
 const MAX_TRIES = 5;
 const LOCK_TIME = 5 * 60 * 1000;
 const VIOLATION_COOLDOWN_MS = 4000; // ek hi ghatna (tab + fullscreen) ko do baar na gino
-const fails = new Map(); // galat login ki ginti
+const EXPIRE_SWEEP_MS = 30 * 1000;
+const fails = new Map(); // galat login ki ginti (naam + IP)
+
+function getClientIp(req) {
+  return String(req.ip || req.socket?.remoteAddress || "unknown");
+}
+
+function getFailKey(username, req) {
+  return `${username}\0${getClientIp(req)}`;
+}
+
+function cleanupExpiredFails(now = Date.now()) {
+  for (const [k, v] of fails) {
+    if (now > v.until) fails.delete(k);
+  }
+}
 
 const NON_VIOLATIONS = new Set(["Wapas aaya", "Fullscreen on", "Chehra wapas theek"]);
 const isViolation = (what) => {
@@ -69,17 +87,21 @@ function getEffectiveQuestionCount(bankCount, questionLimit) {
   return limit > 0 ? Math.min(limit, bankCount) : bankCount;
 }
 
-function buildQuestionOrder(examId, questionLimit) {
+function buildQuestionOrderAndSnapshot(examId, questionLimit) {
   const questions = getQuestions(examId);
   const shuffled = shuffle(questions);
   const limit = getEffectiveQuestionCount(shuffled.length, questionLimit);
-  return shuffled.slice(0, limit).map((q) => ({
+  const snapshot = shuffled.slice(0, limit).map((q) => ({
     id: q.id,
+    text: q.text,
     options: shuffle(q.options),
+    answer: q.answer,
   }));
+  const order = snapshot.map((q) => ({ id: q.id, options: q.options }));
+  return { order, snapshot };
 }
 
-function parseQuestionOrder(raw) {
+function parseJsonArray(raw) {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
@@ -90,8 +112,21 @@ function parseQuestionOrder(raw) {
 }
 
 function getAttemptQuestions(examId, attempt) {
+  // Attempt ke saath save kiya hua frozen snapshot pehle use karo
+  const snapshot = parseJsonArray(attempt?.question_snapshot);
+  if (snapshot) {
+    return snapshot.map((q) => ({
+      id: Number(q.id),
+      exam_id: Number(examId),
+      text: q.text,
+      options: Array.isArray(q.options) ? q.options : [],
+      answer: q.answer,
+    }));
+  }
+
+  // Purane attempts (sirf question_order wale ya dono NULL) ke liye fallback
   const all = getQuestions(examId);
-  const order = parseQuestionOrder(attempt?.question_order);
+  const order = parseJsonArray(attempt?.question_order);
   if (!order) return all;
 
   const byId = new Map(all.map((q) => [q.id, q]));
@@ -117,6 +152,27 @@ function gradeAttempt(examId, answersObj, attempt) {
   return { score, total: questions.length };
 }
 
+function finalizeAttemptIfExpired(attempt) {
+  if (!attempt || attempt.score !== null || !isLate(attempt)) return attempt;
+  const savedAnswers = JSON.parse(attempt.answers || "{}");
+  const graded = gradeAttempt(attempt.exam_id, savedAnswers, attempt);
+  db.prepare("UPDATE attempts SET score = ? WHERE username = ? AND exam_id = ? AND score IS NULL")
+    .run(graded.score, attempt.username, attempt.exam_id);
+  return getAttempt(attempt.username, attempt.exam_id);
+}
+
+function finalizeAllExpiredAttempts() {
+  const expired = db
+    .prepare("SELECT * FROM attempts WHERE score IS NULL AND ends + 5000 < ?")
+    .all(Date.now());
+  for (const attempt of expired) {
+    finalizeAttemptIfExpired(attempt);
+  }
+}
+
+finalizeAllExpiredAttempts();
+setInterval(finalizeAllExpiredAttempts, EXPIRE_SWEEP_MS).unref();
+
 function getAttemptStatus(attempt) {
   if (!attempt) return "shuru nahi hua";
   if (attempt.score === null) return "chal raha hai";
@@ -126,10 +182,13 @@ function getAttemptStatus(attempt) {
 app.post("/api/login", (req, res) => {
   const username = String(req.body?.username || "");
   const password = String(req.body?.password || "");
+  const now = Date.now();
+  cleanupExpiredFails(now);
+  const failKey = getFailKey(username, req);
 
-  let record = fails.get(username);
-  if (record && Date.now() > record.until) {
-    fails.delete(username);
+  let record = fails.get(failKey);
+  if (record && now > record.until) {
+    fails.delete(failKey);
     record = undefined;
   }
   if (record && record.count >= MAX_TRIES) {
@@ -138,14 +197,13 @@ app.post("/api/login", (req, res) => {
 
   const user = db.prepare("SELECT * FROM users WHERE username = ?").get(username);
   if (!user || hashPassword(password, user.salt) !== user.hash) {
-    fails.set(username, { count: (record?.count || 0) + 1, until: Date.now() + LOCK_TIME });
+    fails.set(failKey, { count: (record?.count || 0) + 1, until: now + LOCK_TIME });
     return res.status(401).json({ error: "Naam ya password galat hai" });
   }
 
-  fails.delete(username);
+  fails.delete(failKey);
 
   if (user.role === "student") {
-    const now = Date.now();
     const hadActiveLogin = db
       .prepare("SELECT COUNT(*) as c FROM tokens WHERE username = ? AND expires > ?")
       .get(user.username, now).c > 0;
@@ -159,24 +217,26 @@ app.post("/api/login", (req, res) => {
       const targetExamIds = activeAttempts.length > 0
         ? activeAttempts.map((a) => a.exam_id)
         : [defaultExamId];
-      const insertLog = db.prepare("INSERT INTO logs (username, exam_id, what, time) VALUES (?, ?, ?, ?)");
+      const insertLog = db.prepare(
+        "INSERT INTO logs (username, exam_id, what, time, user_id) VALUES (?, ?, ?, ?, ?)"
+      );
       const logTime = formatIST(now);
       for (const eid of targetExamIds) {
-        insertLog.run(user.username, eid, "Doosri jagah se login", logTime);
+        insertLog.run(user.username, eid, "Doosri jagah se login", logTime, user.user_id);
       }
     }
   }
 
   const token = randomUUID();
   db.prepare("INSERT INTO tokens VALUES (?, ?, ?)")
-    .run(token, user.username, Date.now() + 8 * 60 * 60 * 1000);
+    .run(token, user.username, now + 8 * 60 * 60 * 1000);
   res.json({ token, role: user.role });
 });
 
 app.use("/api", (req, res, next) => {
   const token = (req.headers.authorization || "").replace("Bearer ", "");
   req.token = token;
-  req.user = db.prepare(`SELECT users.username, users.role FROM tokens
+  req.user = db.prepare(`SELECT users.username, users.role, users.user_id FROM tokens
     JOIN users ON users.username = tokens.username
     WHERE token = ? AND expires > ?`).get(token, Date.now());
   if (!req.user) return res.status(401).json({ error: "Pehle login karo" });
@@ -190,6 +250,7 @@ app.post("/api/logout", (req, res) => {
 
 // ---- student exams ----
 app.get("/api/exams", (req, res) => {
+  finalizeAllExpiredAttempts();
   const exams = db.prepare("SELECT * FROM exams WHERE active = 1 ORDER BY id").all();
   const list = exams.map((ex) => {
     const bankCount = db.prepare("SELECT COUNT(*) as c FROM questions WHERE exam_id = ?").get(ex.id).c;
@@ -217,7 +278,7 @@ app.get("/api/questions", (req, res) => {
   const examId = Number(req.query.examId || defaultExamId);
   const exam = getExam(examId);
   if (!exam) return res.status(404).json({ error: "Exam nahi mila" });
-  const attempt = getAttempt(req.user.username, examId);
+  const attempt = finalizeAttemptIfExpired(getAttempt(req.user.username, examId));
   if (req.user.role !== "admin") {
     if (!exam.active && !attempt) {
       return res.status(403).json({ error: "Yeh exam band hai" });
@@ -236,15 +297,15 @@ app.post("/api/start", (req, res) => {
   const exam = getExam(examId);
   if (!exam) return res.status(404).json({ error: "Exam nahi mila" });
 
-  let a = getAttempt(name, examId);
+  let a = finalizeAttemptIfExpired(getAttempt(name, examId));
   if (!a) {
     if (!exam.active) return res.status(403).json({ error: "Yeh exam band hai" });
     const ends = Date.now() + exam.duration_minutes * 60 * 1000;
-    const questionOrder = buildQuestionOrder(examId, exam.question_limit);
+    const { order, snapshot } = buildQuestionOrderAndSnapshot(examId, exam.question_limit);
     db.prepare(`
-      INSERT INTO attempts (username, exam_id, ends, score, answers, violation_count, auto_submitted, last_violation_at, question_order)
-      VALUES (?, ?, ?, NULL, '{}', 0, 0, 0, ?)
-    `).run(name, examId, ends, JSON.stringify(questionOrder));
+      INSERT INTO attempts (username, exam_id, ends, score, answers, violation_count, auto_submitted, last_violation_at, question_order, question_snapshot)
+      VALUES (?, ?, ?, NULL, '{}', 0, 0, 0, ?, ?)
+    `).run(name, examId, ends, JSON.stringify(order), JSON.stringify(snapshot));
     a = getAttempt(name, examId);
   }
 
@@ -265,7 +326,7 @@ app.post("/api/start", (req, res) => {
 
 app.post("/api/save", (req, res) => {
   const examId = Number(req.body?.examId || defaultExamId);
-  const a = getAttempt(req.user.username, examId);
+  const a = finalizeAttemptIfExpired(getAttempt(req.user.username, examId));
   if (!a || a.score !== null || isLate(a)) return res.status(400).json({ saved: false });
   const allowedIds = new Set(getAttemptQuestions(examId, a).map((q) => String(q.id)));
   const rawAnswers = req.body?.answers && typeof req.body.answers === "object" ? req.body.answers : {};
@@ -280,7 +341,7 @@ app.post("/api/save", (req, res) => {
 
 app.post("/api/submit", (req, res) => {
   const examId = Number(req.body?.examId || defaultExamId);
-  const a = getAttempt(req.user.username, examId);
+  const a = finalizeAttemptIfExpired(getAttempt(req.user.username, examId));
   if (!a) return res.status(400).json({ error: "Exam shuru nahi hua" });
   const total = getAttemptQuestions(examId, a).length;
   let score = a.score;
@@ -299,10 +360,10 @@ app.post("/api/event", (req, res) => {
   if (!exam) return res.status(400).json({ error: "Exam nahi mila" });
 
   const what = String(req.body?.what || "").trim();
-  db.prepare("INSERT INTO logs (username, exam_id, what, time) VALUES (?, ?, ?, ?)")
-    .run(req.user.username, examId, what, formatIST());
+  db.prepare("INSERT INTO logs (username, exam_id, what, time, user_id) VALUES (?, ?, ?, ?, ?)")
+    .run(req.user.username, examId, what, formatIST(), req.user.user_id);
 
-  const a = getAttempt(req.user.username, examId);
+  const a = finalizeAttemptIfExpired(getAttempt(req.user.username, examId));
   const limit = Number(exam.violation_limit || 0);
   if (!a || a.score !== null) {
     return res.json({ saved: true, counted: false, violations: a?.violation_count || 0, limit, autoSubmitted: Boolean(a?.auto_submitted) });
@@ -316,13 +377,14 @@ app.post("/api/event", (req, res) => {
   let result = null;
   let autoSubmitted = false;
 
-  if (violation && cooledDown && limit > 0) {
+  // Limit 0 par bhi violation count hota rahega; sirf auto-submit band rahega
+  if (violation && cooledDown) {
     count += 1;
     counted = true;
     db.prepare("UPDATE attempts SET violation_count = ?, last_violation_at = ? WHERE username = ? AND exam_id = ?")
       .run(count, now, a.username, examId);
 
-    if (count >= limit) {
+    if (limit > 0 && count >= limit) {
       const savedAnswers = JSON.parse(a.answers || "{}");
       const graded = gradeAttempt(examId, savedAnswers, a);
       db.prepare("UPDATE attempts SET score = ?, auto_submitted = 1 WHERE username = ? AND exam_id = ?")
@@ -407,37 +469,62 @@ app.post("/api/admin/exams/update", (req, res) => {
 
 // ---- admin report & reset ----
 app.get("/api/admin/report", (req, res) => {
+  finalizeAllExpiredAttempts();
   const examId = Number(req.query.examId || defaultExamId);
   const exam = getExam(examId);
   if (!exam) return res.status(404).json({ error: "Exam nahi mila" });
 
-  const users = db.prepare("SELECT username FROM users WHERE role = 'student'").all();
-  const attempts = db.prepare("SELECT username, score, violation_count, auto_submitted, question_order FROM attempts WHERE exam_id = ?").all(examId);
+  const users = db.prepare("SELECT username, role, user_id FROM users").all();
+  const studentUsers = users.filter((u) => u.role === "student");
+  const userById = new Map(users.map((u) => [u.user_id, u]));
+  const activeKeyByUsername = new Map(users.map((u) => [u.username, `user:${u.user_id}`]));
+
+  const attempts = db
+    .prepare("SELECT username, score, violation_count, auto_submitted, question_order, question_snapshot FROM attempts WHERE exam_id = ?")
+    .all(examId);
   const rawEvents = db.prepare("SELECT * FROM logs WHERE exam_id = ? ORDER BY id DESC").all(examId);
   const totalQuestions = getQuestions(examId).length;
 
   const attemptMap = new Map(attempts.map((a) => [a.username, a]));
-  const eventsByUser = new Map();
+  const rowsMap = new Map();
+
+  function ensureRow(rowKey, username, deleted) {
+    if (!rowsMap.has(rowKey)) {
+      rowsMap.set(rowKey, { rowKey, username, deleted, logs: [] });
+    }
+    return rowsMap.get(rowKey);
+  }
+
+  for (const u of studentUsers) {
+    ensureRow(`user:${u.user_id}`, u.username, false);
+  }
+  for (const a of attempts) {
+    const key = activeKeyByUsername.get(a.username) || `attempt:${a.username}`;
+    ensureRow(key, a.username, !activeKeyByUsername.has(a.username));
+  }
+
   const events = rawEvents.map((e) => {
     const item = { ...e, time: formatIST(e.time), isViolation: isViolation(e.what) };
-    if (!eventsByUser.has(e.username)) eventsByUser.set(e.username, []);
-    eventsByUser.get(e.username).push(item);
+    const matchedUser = e.user_id ? userById.get(e.user_id) : null;
+    if (matchedUser) {
+      ensureRow(`user:${matchedUser.user_id}`, matchedUser.username, false).logs.push(item);
+    } else {
+      // Deleted ya purane account ke logs naye same-naam account mein kabhi na juden
+      const legacyKey = e.user_id ? `deleted:${e.user_id}` : `deleted:legacy:${e.username}`;
+      ensureRow(legacyKey, e.username, true).logs.push(item);
+    }
     return item;
   });
 
-  const names = new Set([
-    ...users.map((u) => u.username),
-    ...attempts.map((a) => a.username),
-    ...rawEvents.map((e) => e.username),
-  ]);
-
-  const students = [...names].map((username) => {
-    const attempt = attemptMap.get(username);
-    const userLogs = eventsByUser.get(username) || [];
+  const students = [...rowsMap.values()].map((row) => {
+    const attempt = row.deleted ? null : attemptMap.get(row.username);
+    const userLogs = row.logs;
     const attemptViolations = attempt ? (attempt.violation_count || 0) : 0;
     const totalViolationLogs = userLogs.filter((e) => e.isViolation).length;
     return {
-      username,
+      rowKey: row.rowKey,
+      username: row.username,
+      deleted: row.deleted,
       score: attempt ? attempt.score : null,
       total: getAttemptTotal(examId, attempt, totalQuestions, exam.question_limit),
       // Report aur CSV mein wahi ginti jo auto-submit ke liye use hoti hai
@@ -445,12 +532,12 @@ app.get("/api/admin/report", (req, res) => {
       attemptViolations,
       totalViolationLogs,
       autoSubmitted: Boolean(attempt?.auto_submitted),
-      status: getAttemptStatus(attempt),
+      status: row.deleted ? "deleted" : getAttemptStatus(attempt),
       logs: userLogs,
     };
   });
 
-  const results = attempts.map(({ question_order, ...rest }) => rest);
+  const results = attempts.map(({ question_order, question_snapshot, ...rest }) => rest);
   res.json({ exam, results, events, students, totalQuestions });
 });
 
@@ -504,8 +591,9 @@ app.post("/api/admin/users", (req, res) => {
     return res.status(400).json({ error: "Yeh naam pehle se hai" });
   }
   const salt = randomUUID();
-  db.prepare("INSERT INTO users VALUES (?, ?, ?, 'student')")
-    .run(username, salt, hashPassword(password, salt));
+  const userId = randomUUID();
+  db.prepare("INSERT INTO users (username, salt, hash, role, user_id) VALUES (?, ?, ?, 'student', ?)")
+    .run(username, salt, hashPassword(password, salt), userId);
   res.json({ done: true });
 });
 

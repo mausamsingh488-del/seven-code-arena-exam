@@ -20,7 +20,8 @@ function downloadCsv(rows, examTitle) {
       const logText = (s.logs || [])
         .map((l) => `${l.time}: ${l.what}${l.isViolation ? " [violation]" : ""}`)
         .join(" | ");
-      return [examTitle, s.username, scoreText, s.total, s.violations, s.status, logText]
+      const displayName = s.deleted ? `${s.username} (deleted)` : s.username;
+      return [examTitle, displayName, scoreText, s.total, s.violations, s.status, logText]
         .map(csvCell)
         .join(",");
     }),
@@ -282,24 +283,26 @@ export default function Admin() {
           ) : (
             <div className="list-stack">
               {reportRows.map((s) => {
-                const isOpen = expanded === s.username;
+                const rowKey = s.rowKey || s.username;
+                const isOpen = expanded === rowKey;
                 return (
-                  <div className="report-card" key={s.username}>
+                  <div className="report-card" key={rowKey}>
                     <div
                       className="report-row"
                       role="button"
                       tabIndex={0}
-                      onClick={() => setExpanded(isOpen ? null : s.username)}
+                      onClick={() => setExpanded(isOpen ? null : rowKey)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          setExpanded(isOpen ? null : s.username);
+                          setExpanded(isOpen ? null : rowKey);
                         }
                       }}
                     >
                       <div className="report-cell name">
                         <span className="report-arrow">{isOpen ? "▼" : "▶"}</span>
                         <strong>{s.username}</strong>
+                        {s.deleted && <span className="badge" style={{ marginLeft: 6 }}>Deleted</span>}
                       </div>
                       <div className="report-cell">
                         <span className={statusClass(s.status)}>{s.status}</span>
@@ -316,7 +319,7 @@ export default function Admin() {
                       <div className="report-cell actions">
                         <button
                           className="btn-danger btn-sm"
-                          disabled={s.status === "shuru nahi hua"}
+                          disabled={s.deleted || s.status === "shuru nahi hua"}
                           onClick={(e) => {
                             e.stopPropagation();
                             reset(s.username);
